@@ -288,6 +288,65 @@ describe("learned routes", () => {
     expect(credentialConnectionId(connectionRouteId(learned.target))).toBe("lan");
   });
 
+  it("learns a pinned encrypted route from an authenticated environment", () => {
+    const entry = entryWithRoutes(relayOnly, [PUBLIC, RELAY]);
+    const endpoint = {
+      endpointId: "e4".repeat(32),
+      addresses: ["192.0.2.12:3774"],
+      relay: null,
+    };
+    const advertised = { activeRoute: PUBLIC, reported: [], allowInsecure: false };
+    const routes = mergeLearnedRoutes({ entry, ...advertised, iroh: endpoint })!;
+    const tunnel = routes.find((route) => connectionRouteKind(route) === "iroh")!;
+    expect(profileOf(tunnel)).toMatchObject({
+      iroh: endpoint,
+      httpBaseUrl: "https://desk.example.com/",
+      wsBaseUrl: "wss://desk.example.com/",
+    });
+    expect(credentialConnectionId(connectionRouteId(tunnel.target))).toBe("public");
+    expect(sendsTokenInClear(routes, tunnel)).toBe(false);
+    expect(routesAfterRemoving(routes, "public")).toEqual([RELAY]);
+    const withTunnel = entryWithRoutes(entry, routes);
+    expect(mergeLearnedRoutes({ entry: withTunnel, ...advertised, iroh: endpoint })).toBeNull();
+    const moved = { ...endpoint, addresses: ["192.0.2.13:3774"] };
+    const refreshed = mergeLearnedRoutes({ entry: withTunnel, ...advertised, iroh: moved })!;
+    expect(profileOf(refreshed[0]!)).toMatchObject({ iroh: moved });
+    expect(mergeLearnedRoutes({ entry: withTunnel, ...advertised })).toEqual([PUBLIC, RELAY]);
+  });
+
+  it("relearns advertised routes whose paired credential owner is gone", () => {
+    const reported = [{ httpBaseUrl: "https://desk.tail1234.ts.net/" }];
+    const iroh = {
+      endpointId: "e4".repeat(32),
+      addresses: ["192.0.2.12:3774"],
+      relay: null,
+    };
+    const saved = mergeLearnedRoutes({
+      entry: entryWithRoutes(relayOnly, [PUBLIC, RELAY]),
+      activeRoute: PUBLIC,
+      reported,
+      iroh,
+      allowInsecure: true,
+    })!;
+    const entry = entryWithRoutes(relayOnly, [
+      LAN,
+      ...saved.filter((route) => connectionRouteId(route.target) !== "public"),
+    ]);
+    const recovered = mergeLearnedRoutes({
+      entry,
+      activeRoute: LAN,
+      reported,
+      iroh,
+      allowInsecure: true,
+    });
+    expect(ids(recovered)).toEqual([
+      `learned:${ENVIRONMENT_ID}:iroh:${iroh.endpointId}@lan`,
+      "lan",
+      `learned:${ENVIRONMENT_ID}:https://desk.tail1234.ts.net@lan`,
+      "relay",
+    ]);
+  });
+
   it("keeps a token paired over HTTPS off plain HTTP addresses outside the tailnet", () => {
     const entry = entryWithRoutes(relayOnly, [PUBLIC, RELAY]);
     const routes = mergeLearnedRoutes({

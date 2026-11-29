@@ -61,11 +61,16 @@ export interface PairingOutcome {
 export async function pairEnvironment(
   pairingUrl: string,
   expectedEnvironmentId?: EnvironmentId,
+  iroh?: import("@t3tools/contracts").ServerIrohEndpoint,
 ): Promise<PairingOutcome> {
   const result = await runAtomCommand(
     appAtomRegistry,
     connectPairingUrlCommand,
-    { pairingUrl, ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }) },
+    {
+      pairingUrl,
+      ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
+      ...(iroh === undefined ? {} : { iroh }),
+    },
     { reportFailure: false },
   );
   if (AsyncResult.isSuccess(result)) {

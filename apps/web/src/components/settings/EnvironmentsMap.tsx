@@ -216,6 +216,8 @@ function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
       return "VPN";
     case "ssh":
       return "SSH";
+    case "iroh":
+      return gt("Iroh");
     case "public":
       return gt("Public", { $context: "kind of network route: a public internet address" });
   }

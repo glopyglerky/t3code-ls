@@ -1,3 +1,4 @@
+import { startPrivateIrohEnrollment } from "./connection/privateIrohEnrollment";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
@@ -289,6 +290,8 @@ export default function App() {
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the private Iroh enrollment listener mounted for the app lifecycle
+  useEffect(startPrivateIrohEnrollment, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- matches the Android navigation bar to the app theme, as StatusBar does for the status bar
   useEffect(() => {

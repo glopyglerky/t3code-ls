@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -29,6 +30,7 @@ import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { StatusPill } from "../../components/StatusPill";
 import { environmentCatalog } from "../../connection/catalog";
+import { readIrohDeviceId } from "../../connection/platform";
 import { cn } from "../../lib/cn";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentSession } from "../../state/session";
@@ -45,6 +47,7 @@ const ROUTE_ICONS: Record<ConnectionRouteKind, AppSymbolName> = {
   relay: "cloud",
   loopback: "desktopcomputer",
   lan: "wifi",
+  iroh: "point.3.connected.trianglepath.dotted",
   tailnet: "point.3.connected.trianglepath.dotted",
   vpn: { ios: "lock.shield", android: "lock" },
   public: "globe",
@@ -69,6 +72,7 @@ export function EnvironmentRoutesSection({
   const sessionResult = useAtomValue(environmentSession.sessionStateAtom(environmentId));
   const session = AsyncResult.getOrElse(sessionResult, () => null);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [copyingIroh, setCopyingIroh] = useState(false);
   const reorder = useAtomCommand(environmentCatalog.reorderRoutes, "route reorder");
   const removeRoute = useAtomCommand(environmentCatalog.removeRoute, "route removal");
   const [editing, setEditing] = useState(false);
@@ -132,6 +136,20 @@ export function EnvironmentRoutesSection({
       ],
     );
 
+  const copyIrohDeviceId = async () => {
+    setCopyingIroh(true);
+    try {
+      const id = await readIrohDeviceId?.();
+      if (id === undefined || !/^[0-9a-f]{64}$/.test(id) || !(await Clipboard.setStringAsync(id))) {
+        Dialog.alert(gt("Could not copy Iroh device ID"));
+      }
+    } catch {
+      Dialog.alert(gt("Could not copy Iroh device ID"));
+    } finally {
+      setCopyingIroh(false);
+    }
+  };
+
   const dragFrom = drag === null ? -1 : order.indexOf(drag.id);
   const dragTo = drag === null ? -1 : dropIndex(dragFrom, drag.translation);
 
@@ -190,6 +208,14 @@ export function EnvironmentRoutesSection({
             </Text>
           )}
         </View>
+      ) : null}
+      {readIrohDeviceId !== undefined ? (
+        <SettingsActionRow
+          icon="doc.on.doc"
+          label={gt("Copy Iroh device ID")}
+          loading={copyingIroh}
+          onPress={() => void copyIrohDeviceId()}
+        />
       ) : null}
       {routes.map((route, index) => {
         const id = connectionRouteId(route.target);

@@ -29,6 +29,7 @@ import {
   BearerConnectionRegistration,
   type ConnectionCatalogEntry,
   type ConnectionCredential,
+  type IrohPeer,
   DpopConnectionCredential,
   SshConnectionProfile,
   SshConnectionRegistration,
@@ -51,6 +52,7 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  readonly iroh?: IrohPeer;
 }
 
 export interface SshConnectionInput {
@@ -125,7 +127,16 @@ function differentMachineError(label: string) {
 export const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (input: PairingConnectionInput) {
-  const target = yield* resolvePairingTarget(input);
+  const pairing = yield* resolvePairingTarget(input);
+  const transport = yield* ClientCapabilities.IrohTransport;
+  if (input.iroh !== undefined && input.expectedEnvironmentId === undefined) {
+    return yield* new ConnectionBlockedError({
+      reason: "configuration",
+      ...translatableDetail(msg("An Iroh pairing requires the expected machine.")),
+    });
+  }
+  const target =
+    input.iroh === undefined ? pairing : { ...pairing, ...(yield* transport.open(input.iroh)) };
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({
     httpBaseUrl: target.httpBaseUrl,
@@ -137,7 +148,10 @@ export const preparePairingRegistration = Effect.fn(
   ) {
     return yield* differentMachineError(descriptor.label);
   }
-  const connectionId = bearerConnectionId(descriptor.environmentId, target.httpBaseUrl);
+  const connectionId =
+    input.iroh === undefined
+      ? bearerConnectionId(descriptor.environmentId, target.httpBaseUrl)
+      : `iroh:${descriptor.environmentId}:${input.iroh.endpointId}`;
   const route = {
     target: new BearerConnectionTarget({
       environmentId: descriptor.environmentId,
@@ -148,8 +162,9 @@ export const preparePairingRegistration = Effect.fn(
       connectionId,
       environmentId: descriptor.environmentId,
       label: descriptor.label,
-      httpBaseUrl: target.httpBaseUrl,
-      wsBaseUrl: target.wsBaseUrl,
+      httpBaseUrl: input.iroh === undefined ? target.httpBaseUrl : "http://127.0.0.1:1",
+      wsBaseUrl: input.iroh === undefined ? target.wsBaseUrl : "ws://127.0.0.1:1",
+      ...(input.iroh === undefined ? {} : { iroh: input.iroh }),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -166,7 +181,9 @@ export const preparePairingRegistration = Effect.fn(
   // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
   const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
   const dpopProof =
-    descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
+    input.iroh === undefined &&
+    descriptor.capabilities.accessTokenRenewal === true &&
+    Option.isSome(signer)
       ? yield* signer.value
           .createProof({
             method: "POST",
@@ -208,7 +225,7 @@ export const preparePairingRegistration = Effect.fn(
       token: access.access_token,
     }),
   });
-});
+}, Effect.scoped);
 
 const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",

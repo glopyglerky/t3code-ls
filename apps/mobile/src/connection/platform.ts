@@ -16,8 +16,9 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import Constants from "expo-constants";
+import { requireOptionalNativeModule } from "expo";
 import * as Network from "expo-network";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
@@ -26,6 +27,7 @@ import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
 import * as EnvironmentOwnedDataCleanup from "./environment-owned-data-cleanup";
 import * as ConnectionStorage from "./storage";
+import { subscribeNetworkConnectivity, subscribeNetworkPathWakeups } from "./network-path-wakeups";
 
 function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "online" {
   if (state.isConnected === false) {
@@ -49,32 +51,15 @@ const layerConnectivity = Connectivity.layer({
   ),
   changes: Stream.callback((queue) =>
     Effect.acquireRelease(
-      Effect.sync(() => {
-        let active = true;
-        const networkSubscription = Network.addNetworkStateListener((state) => {
-          Queue.offerUnsafe(queue, networkStatus(state));
-        });
-        const appStateSubscription = AppState.addEventListener("change", (state) => {
-          if (state !== "active") {
-            return;
-          }
-          void Network.getNetworkStateAsync()
-            .then((current) => {
-              if (active) {
-                Queue.offerUnsafe(queue, networkStatus(current));
-              }
-            })
-            .catch(() => undefined);
-        });
-        return {
-          close: () => {
-            active = false;
-            networkSubscription.remove();
-            appStateSubscription.remove();
-          },
-        };
-      }),
-      ({ close }) => Effect.sync(close),
+      Effect.sync(() =>
+        subscribeNetworkConnectivity(
+          Network,
+          AppState,
+          (state) => Queue.offerUnsafe(queue, networkStatus(state)),
+          nativeIroh?.networkChanged === undefined ? null : nativeIroh,
+        ),
+      ),
+      (stop) => Effect.sync(stop),
     ).pipe(Effect.asVoid),
   ),
 });
@@ -82,33 +67,14 @@ const layerConnectivity = Connectivity.layer({
 /** Wake connections on network path changes; online/offline misses Wi-Fi-to-cellular moves. */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
-    Effect.sync(() => {
-      let active = true;
-      let previous: Network.NetworkStateType | undefined;
-      const record = (state: Network.NetworkState) => {
-        const type = state.isConnected === true ? state.type : undefined;
-        if (previous !== undefined && type !== undefined && type !== previous) {
-          Queue.offerUnsafe(queue, "network-changed");
-        }
-        previous = type ?? previous;
-      };
-      // Seed the current type: the listener reports only changes and would miss the first move.
-      void Network.getNetworkStateAsync()
-        .then((state) => {
-          if (active && previous === undefined && state.isConnected === true) {
-            previous = state.type;
-          }
-        })
-        .catch(() => undefined);
-      const subscription = Network.addNetworkStateListener(record);
-      return {
-        remove: () => {
-          active = false;
-          subscription.remove();
-        },
-      };
-    }),
-    (subscription) => Effect.sync(() => subscription.remove()),
+    Effect.sync(() =>
+      subscribeNetworkPathWakeups(
+        Network,
+        () => Queue.offerUnsafe(queue, "network-changed"),
+        nativeIroh?.networkChanged === undefined ? null : nativeIroh,
+      ),
+    ),
+    (stop) => Effect.sync(stop),
   ).pipe(Effect.asVoid),
 );
 
@@ -143,6 +109,36 @@ const layerWakeups = Wakeups.layer({
     { concurrency: "unbounded" },
   ),
 });
+
+interface NativeIrohModule {
+  readonly deviceEndpointId: () => Promise<string>;
+  readonly networkChanged?: () => Promise<void>;
+  readonly addListener?: (event: "networkPathChanged", listener: () => void) => { remove(): void };
+  readonly connectionRetryDelay?: (
+    failureCount: number,
+    random: number,
+    firstLoss: boolean,
+  ) => number | null;
+  readonly open: (
+    endpoint: string,
+    addresses: ReadonlyArray<string>,
+    relay: string | null,
+  ) => Promise<{
+    readonly handle: string;
+    readonly port: string;
+  }>;
+  readonly close: (handle: string) => Promise<void>;
+}
+
+const nativeIroh =
+  Platform.OS === "ios" && typeof requireOptionalNativeModule === "function"
+    ? requireOptionalNativeModule<NativeIrohModule>("T3Iroh")
+    : null;
+
+export const readIrohDeviceId =
+  nativeIroh !== null && typeof nativeIroh.deviceEndpointId === "function"
+    ? () => nativeIroh.deviceEndpointId()
+    : undefined;
 
 const layerCapabilities = Layer.effectContext(
   Effect.gen(function* () {
@@ -210,6 +206,40 @@ const layerCapabilities = Layer.effectContext(
           ),
         }),
       ),
+      Context.add(
+        ClientCapabilities.ConnectionRetryDelay,
+        (failures, random, firstLoss) =>
+          nativeIroh?.connectionRetryDelay?.(failures, random, firstLoss) ?? null,
+      ),
+      Context.add(ClientCapabilities.IrohTransport, {
+        available: nativeIroh !== null,
+        open: (peer) => {
+          const module = nativeIroh;
+          const unavailable = () =>
+            new ConnectionTransientError({
+              reason: "remote-unavailable",
+              detail: m(msg("The Iroh tunnel is unavailable on this device.")),
+            });
+          if (module === null) return Effect.fail(unavailable());
+          return Effect.acquireRelease(
+            Effect.tryPromise({
+              try: () => module.open(peer.endpointId, peer.addresses, peer.relay),
+              catch: unavailable,
+            }),
+            (lease) => Effect.promise(() => module.close(lease.handle).catch(() => undefined)),
+          ).pipe(
+            Effect.flatMap((lease) => {
+              const port = Number(lease.port);
+              return Number.isInteger(port) && port > 0 && port <= 65535
+                ? Effect.succeed({
+                    httpBaseUrl: `http://127.0.0.1:${port}`,
+                    wsBaseUrl: `ws://127.0.0.1:${port}`,
+                  })
+                : Effect.fail(unavailable());
+            }),
+          );
+        },
+      }),
       Context.add(
         ClientCapabilities.ClientPresentation,
         ClientCapabilities.ClientPresentation.of({

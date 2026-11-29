@@ -27,9 +27,11 @@ import {
   DpopConnectionCredential,
 } from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
-import { BearerConnectionTarget } from "../connection/model.ts";
+import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import * as ConnectionProfileStore from "../connection/profileStore.ts";
 import * as ConnectionResolver from "../connection/resolver.ts";
+import * as ConnectionDriver from "../connection/driver.ts";
+import * as RpcSession from "../rpc/session.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const ENDPOINT = {
@@ -607,6 +609,130 @@ describe("RemoteEnvironmentAuthorization", () => {
         expect(tailnet.pollUnsafe()).toBeDefined();
         expect(forwarded.pollUnsafe()).toBeDefined();
       }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("opens and preflights Iroh routes after slow relay handshakes", () =>
+    Effect.gen(function* () {
+      for (const scenario of [
+        { operation: "connect", authorization: "bearer" },
+        { operation: "connect", authorization: "dpop" },
+        { operation: "connect", authorization: "t3-connect" },
+        { operation: "preflight", authorization: "bearer" },
+      ] as const) {
+        const credential =
+          scenario.authorization === "bearer"
+            ? new BearerConnectionCredential({ token: "saved-bearer" })
+            : new DpopConnectionCredential({
+                accessToken: "saved-dpop",
+                expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+              });
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<Response>();
+        const closed = yield* Ref.make(0);
+        const opened = yield* Queue.unbounded<PreparedConnection>();
+        const target = new BearerConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: DESCRIPTOR.label,
+          connectionId: "direct-iroh",
+        });
+        const endpoint = {
+          httpBaseUrl: "http://127.0.0.1:4011",
+          wsBaseUrl: "ws://127.0.0.1:4011",
+        };
+        const harness = yield* makeHarness({
+          responses: [
+            () => {
+              started.resolve();
+              return release.promise;
+            },
+            websocketTicket("iroh-ticket"),
+          ],
+          credentials: [[target.connectionId, credential]],
+          ...(scenario.authorization === "t3-connect" ? { initialToken: persistedToken() } : {}),
+        });
+        const dependencies = Layer.mergeAll(
+          harness.layer,
+          Layer.mock(ConnectionProfileStore.ConnectionProfileStore)({}),
+          Layer.succeed(ClientCapabilities.PrimaryEnvironmentAuth, {
+            bearerToken: Effect.succeedNone,
+          }),
+          Layer.mock(ClientCapabilities.SshEnvironmentGateway)({}),
+          Layer.succeed(ClientCapabilities.IrohTransport, {
+            available: true,
+            open: () =>
+              Effect.acquireRelease(Effect.succeed(endpoint), () =>
+                Ref.update(closed, (count) => count + 1),
+              ),
+          }),
+          Layer.mock(RpcSession.RpcSessionFactory)({
+            connect: (prepared) => Queue.offer(opened, prepared).pipe(Effect.andThen(Effect.never)),
+          }),
+        );
+        const layer = ConnectionResolver.layer.pipe(Layer.provideMerge(dependencies));
+        yield* Effect.gen(function* () {
+          const driver = yield* ConnectionDriver.make;
+          const entry = {
+            target,
+            enabled: true,
+            profile: Option.some(
+              new BearerConnectionProfile({
+                connectionId: target.connectionId,
+                environmentId: ENVIRONMENT_ID,
+                label: target.label,
+                httpBaseUrl: "http://127.0.0.1:1",
+                wsBaseUrl: "ws://127.0.0.1:1",
+                ...(scenario.authorization === "t3-connect"
+                  ? { authorization: "t3-connect" as const }
+                  : {}),
+                iroh: {
+                  endpointId: "ab".repeat(32),
+                  addresses: [],
+                  relay: "https://relay.example.test",
+                },
+              }),
+            ),
+          };
+          const connecting = yield* (
+            scenario.operation === "connect"
+              ? driver.connect(entry, () => Effect.void).pipe(Effect.asVoid)
+              : driver.preflight(entry, { target, profile: entry.profile })
+          ).pipe(Effect.scoped, Effect.result, Effect.forkScoped);
+          expect(
+            yield* Effect.raceFirst(
+              Effect.promise(() => started.promise).pipe(Effect.as("requested")),
+              Fiber.join(connecting).pipe(Effect.as("completed")),
+            ),
+          ).toBe("requested");
+          yield* TestClock.adjust("4 seconds");
+          expect(connecting.pollUnsafe()).toBeUndefined();
+          release.resolve(
+            Response.json({
+              ...DESCRIPTOR,
+              orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+            }),
+          );
+          if (scenario.operation === "connect") {
+            const prepared = yield* Queue.take(opened);
+            expect(prepared).toMatchObject({
+              environmentId: ENVIRONMENT_ID,
+              httpBaseUrl: endpoint.httpBaseUrl,
+              socketUrl: expect.stringContaining("wsTicket=iroh-ticket"),
+            });
+          } else {
+            expect(yield* Fiber.join(connecting)).toMatchObject({
+              _tag: "Success",
+              success: "ready",
+            });
+          }
+          const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+          expect(Option.getOrThrow(yield* credentials.get(target.connectionId))).toEqual(
+            credential,
+          );
+          yield* Fiber.interrupt(connecting);
+          expect(yield* Ref.get(closed)).toBe(1);
+        }).pipe(Effect.scoped, Effect.provide(layer));
+      }
     }),
   );
 

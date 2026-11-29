@@ -740,6 +740,13 @@ export const ServerFeatureFlags = Schema.Struct({
 });
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
+export const ServerIrohEndpoint = Schema.Struct({
+  endpointId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  addresses: Schema.Array(Schema.String),
+  relay: Schema.NullOr(Schema.String),
+});
+export type ServerIrohEndpoint = typeof ServerIrohEndpoint.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -754,6 +761,8 @@ export const ServerConfig = Schema.Struct({
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   /** Hints only; verify each address answers as this environment. */
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
+  /** Advertised over an authenticated connection by a configured Iroh host. */
+  irohEndpoint: Schema.optionalKey(ServerIrohEndpoint),
   observability: ServerObservability,
   settings: ServerSettings,
   /** Present when an administrator's policy file manages this environment. */

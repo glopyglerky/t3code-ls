@@ -2,9 +2,11 @@ import {
   ConnectionCatalogDocument,
   type ConnectionCatalogDocument as ConnectionCatalogDocumentType,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
+  setRoutesInCatalog,
 } from "@t3tools/client-runtime/platform";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import * as Effect from "effect/Effect";
+import { requireOptionalNativeModule } from "expo";
 import { msg } from "gt-react-native";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -50,6 +52,65 @@ const encodeCatalog = Effect.fn("mobile.connectionStorage.encodeCatalog")(functi
   return yield* encodeConnectionCatalogDocument(catalog).pipe(
     Effect.mapError((cause) => catalogError("encode", cause)),
   );
+});
+
+// Once paired over an admitted Iroh endpoint, retain only Iroh for that machine.
+function retainPinnedIrohRoutes(
+  document: ConnectionCatalogDocumentType,
+): ConnectionCatalogDocumentType {
+  const persistedIroh = document.profiles.filter(
+    (profile) =>
+      profile._tag === "BearerConnectionProfile" &&
+      profile.iroh !== undefined &&
+      profile.learned !== true &&
+      document.credentials.some((entry) => entry.connectionId === profile.connectionId),
+  );
+  let result = document;
+  for (const id of new Set(persistedIroh.map((profile) => profile.environmentId))) {
+    const pinned = new Set(
+      persistedIroh
+        .filter((profile) => profile.environmentId === id)
+        .map((profile) => profile.connectionId),
+    );
+    const current = result.targets.filter((target) => target.environmentId === id);
+    const allowed = current.filter(
+      (target) => target._tag === "BearerConnectionTarget" && pinned.has(target.connectionId),
+    );
+    if (allowed.length > 0 && allowed.length !== current.length) {
+      result = setRoutesInCatalog(result, id, allowed);
+    }
+  }
+  return result;
+}
+
+const IrohRouteReceipt = Schema.fromJsonString(
+  Schema.Record(Schema.String, Schema.Struct({ routes: Schema.Number, iroh: Schema.Number })),
+);
+const encodeIrohRouteReceipt = Schema.encodeEffect(IrohRouteReceipt);
+
+const saveIrohRouteReceipt = Effect.fn("mobile.connectionStorage.saveIrohRouteReceipt")(function* (
+  document: ConnectionCatalogDocumentType,
+) {
+  const native = requireOptionalNativeModule<{
+    writeRouteSummary(value: string): Promise<void>;
+  }>("T3Iroh");
+  if (native === null) return;
+  const profiles = document.profiles.filter(
+    (profile) => profile._tag === "BearerConnectionProfile" && profile.iroh !== undefined,
+  );
+  const report = Object.fromEntries(
+    [...new Set(profiles.map((profile) => profile.environmentId))].map((id) => [
+      id,
+      {
+        routes: document.targets.filter((target) => target.environmentId === id).length,
+        iroh: profiles.filter((profile) => profile.environmentId === id).length,
+      },
+    ]),
+  );
+  const encoded = yield* encodeIrohRouteReceipt(report).pipe(Effect.option);
+  if (Option.isSome(encoded)) {
+    yield* Effect.promise(() => native.writeRouteSummary(encoded.value).catch(() => undefined));
+  }
 });
 
 interface CatalogStore {
@@ -110,8 +171,13 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     } else {
       catalog = yield* loadLegacyCatalog();
     }
-    yield* Ref.set(state, Option.some(catalog));
-    return catalog;
+    const migrated = retainPinnedIrohRoutes(catalog);
+    if (migrated !== catalog) {
+      yield* setItem(CONNECTION_CATALOG_KEY, yield* encodeCatalog(migrated));
+    }
+    yield* Ref.set(state, Option.some(migrated));
+    yield* saveIrohRouteReceipt(migrated);
+    return migrated;
   });
 
   const read = lock.withPermits(1)(loadUnlocked());
@@ -119,10 +185,11 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     function* (transform) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
-          const next = transform(yield* loadUnlocked());
+          const next = retainPinnedIrohRoutes(transform(yield* loadUnlocked()));
           const encoded = yield* encodeCatalog(next);
           yield* setItem(CONNECTION_CATALOG_KEY, encoded);
           yield* Ref.set(state, Option.some(next));
+          yield* saveIrohRouteReceipt(next);
         }),
       );
     },

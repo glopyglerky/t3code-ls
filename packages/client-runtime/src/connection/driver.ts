@@ -10,7 +10,12 @@ import * as Scope from "effect/Scope";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
-import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
+import {
+  BearerConnectionProfile,
+  type ConnectionCatalogEntry,
+  type ConnectionRoute,
+} from "./catalog.ts";
+import { IrohTransport } from "../platform/capabilities.ts";
 import type {
   ConnectionAttemptError,
   ConnectionAttemptStage,
@@ -193,6 +198,7 @@ export const preflightRoute = (
 /** @public */
 export const make = Effect.gen(function* () {
   const resolver = yield* ConnectionResolver.ConnectionResolver;
+  const iroh = yield* IrohTransport;
   const sessions = yield* RpcSession.RpcSessionFactory;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
   const httpClient = yield* HttpClient.HttpClient;
@@ -241,6 +247,25 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  const prepareRoute = Effect.fnUntraced(function* (
+    entry: ConnectionCatalogEntry,
+    route: ConnectionRoute,
+  ) {
+    const profile = Option.getOrNull(route.profile);
+    if (profile?._tag !== "BearerConnectionProfile" || profile.iroh === undefined) {
+      return yield* resolver.prepare(routeEntry(entry, route));
+    }
+    const { iroh: peer, ...saved } = profile;
+    const endpoint = yield* iroh.open(peer);
+    return yield* resolver.prepare(
+      routeEntry(entry, {
+        target: route.target,
+        profile: Option.some(new BearerConnectionProfile({ ...saved, ...endpoint })),
+      }),
+      { transport: "iroh" },
+    );
+  });
+
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
@@ -257,7 +282,7 @@ export const make = Effect.gen(function* () {
       (route) => checkRoute(entry, route),
       Effect.fnUntraced(function* (route) {
         yield* reportProgress({ stage: "preparing" });
-        const prepared = yield* resolver.prepare(routeEntry(entry, route));
+        const prepared = yield* prepareRoute(entry, route);
         yield* reportProgress({ stage: "opening", prepared });
         const session = yield* sessions.connect(prepared);
         yield* reportProgress({ stage: "synchronizing", prepared });
@@ -284,13 +309,17 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
-    preflightRoute(
+  const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) => {
+    const profile = Option.getOrNull(route.profile);
+    return preflightRoute(
       sendsTokenInClear(connectionRoutes(entry), route)
         ? Effect.succeed("silent" as const)
-        : checkRoute(entry, route),
-      resolver.prepare(routeEntry(entry, route)),
+        : profile?._tag === "BearerConnectionProfile" && profile.iroh !== undefined
+          ? Effect.succeed("answered" as const)
+          : checkRoute(entry, route),
+      prepareRoute(entry, route).pipe(Effect.scoped),
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
+  };
 
   return ConnectionDriver.of({ connect, preflight, checkHost });
 });
