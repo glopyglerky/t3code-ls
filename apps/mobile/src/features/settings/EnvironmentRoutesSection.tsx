@@ -138,16 +138,13 @@ export function EnvironmentRoutesSection({
 
   const copyIrohDeviceId = async () => {
     setCopyingIroh(true);
-    try {
-      const id = await readIrohDeviceId?.();
-      if (id === undefined || !/^[0-9a-f]{64}$/.test(id) || !(await Clipboard.setStringAsync(id))) {
-        Dialog.alert(gt("Could not copy Iroh device ID"));
-      }
-    } catch {
-      Dialog.alert(gt("Could not copy Iroh device ID"));
-    } finally {
-      setCopyingIroh(false);
-    }
+    const id = await readIrohDeviceId?.().catch(() => undefined);
+    const copied =
+      id !== undefined &&
+      /^[0-9a-f]{64}$/.test(id) &&
+      (await Clipboard.setStringAsync(id).catch(() => false));
+    setCopyingIroh(false);
+    if (!copied) Dialog.alert(gt("Could not copy Iroh device ID"));
   };
 
   const dragFrom = drag === null ? -1 : order.indexOf(drag.id);
