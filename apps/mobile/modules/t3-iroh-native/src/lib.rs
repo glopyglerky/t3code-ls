@@ -3,10 +3,12 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 use t3_code_ls_core::connection::{retry_delay_ms, session_loss_retry_delay_ms};
 use t3_code_ls_transport::{
-    EndpointAddr, EndpointId, Forwarder, Limits, Network, RelayUrl, SecretKey,
+    EndpointAddr, EndpointId, Forwarder, GatewayClient, GatewayForwarder, GatewayTarget, Limits,
+    Network, RelayUrl, SecretKey,
 };
 use tokio::runtime::{Builder, Runtime};
 
@@ -61,6 +63,38 @@ fn runtime() -> Result<&'static Runtime, TunnelError> {
         .map_err(|_| TunnelError::Runtime)
 }
 
+fn peer_route(
+    remote: String,
+    addresses: Vec<String>,
+    relay: Option<String>,
+) -> Result<(Network, EndpointAddr), TunnelError> {
+    let peer = remote
+        .parse::<EndpointId>()
+        .map_err(|_| TunnelError::InvalidRoute)?;
+    if addresses.len() > 16 {
+        return Err(TunnelError::InvalidRoute);
+    }
+    let use_discovery = addresses.is_empty() && relay.is_none();
+    let mut remote = EndpointAddr::new(peer);
+    for address in addresses {
+        remote = remote.with_ip_addr(
+            address
+                .parse::<SocketAddr>()
+                .map_err(|_| TunnelError::InvalidRoute)?,
+        );
+    }
+    let network = match relay {
+        Some(relay) => {
+            let relay: RelayUrl = relay.parse().map_err(|_| TunnelError::InvalidRoute)?;
+            remote = remote.with_relay_url(relay.clone());
+            Network::Relays(vec![relay])
+        }
+        None if use_discovery => Network::Public,
+        None => Network::Direct,
+    };
+    Ok((network, remote))
+}
+
 #[derive(uniffi::Object)]
 pub struct IrohTunnel {
     forwarder: Mutex<Option<Forwarder>>,
@@ -76,30 +110,7 @@ impl IrohTunnel {
         relay: Option<String>,
     ) -> Result<Arc<Self>, TunnelError> {
         let secret = device_key(&secret_key)?;
-        let peer = remote
-            .parse::<EndpointId>()
-            .map_err(|_| TunnelError::InvalidRoute)?;
-        if addresses.len() > 16 {
-            return Err(TunnelError::InvalidRoute);
-        }
-        let use_discovery = addresses.is_empty() && relay.is_none();
-        let mut remote = EndpointAddr::new(peer);
-        for address in addresses {
-            remote = remote.with_ip_addr(
-                address
-                    .parse::<SocketAddr>()
-                    .map_err(|_| TunnelError::InvalidRoute)?,
-            );
-        }
-        let network = match relay {
-            Some(relay) => {
-                let relay: RelayUrl = relay.parse().map_err(|_| TunnelError::InvalidRoute)?;
-                remote = remote.with_relay_url(relay.clone());
-                Network::Relays(vec![relay])
-            }
-            None if use_discovery => Network::Public,
-            None => Network::Direct,
-        };
+        let (network, remote) = peer_route(remote, addresses, relay)?;
         let forwarder = runtime()?
             .block_on(Forwarder::bind(
                 secret,
@@ -138,6 +149,152 @@ impl IrohTunnel {
         if let Some(forwarder) = forwarder {
             runtime()?
                 .block_on(forwarder.shutdown())
+                .map_err(|_| TunnelError::Transport)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct ListedGatewayTarget {
+    pub endpoint: String,
+    pub environment: String,
+}
+
+#[derive(uniffi::Object)]
+pub struct IrohGateway {
+    client: Arc<GatewayClient>,
+    listed: Vec<ListedGatewayTarget>,
+}
+
+fn as_listed(targets: Vec<GatewayTarget>) -> Vec<ListedGatewayTarget> {
+    targets
+        .into_iter()
+        .map(|target| ListedGatewayTarget {
+            endpoint: target.endpoint.to_string(),
+            environment: target.environment,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+impl IrohGateway {
+    #[uniffi::constructor]
+    pub async fn connect(
+        secret_key: Vec<u8>,
+        remote: String,
+        addresses: Vec<String>,
+        relay: Option<String>,
+    ) -> Result<Arc<Self>, TunnelError> {
+        let key = device_key(&secret_key)?;
+        let (network, remote) = peer_route(remote, addresses, relay)?;
+        runtime()?
+            .spawn(async move {
+                let limits = Limits {
+                    connect_timeout: Duration::from_secs(3),
+                    ..Limits::default()
+                };
+                let (client, listed) = tokio::time::timeout(Duration::from_secs(4), async {
+                    let client = GatewayClient::bind(key, network, remote, limits).await?;
+                    let listed = as_listed(client.targets().await?.targets);
+                    Ok::<_, t3_code_ls_transport::BridgeError>((client, listed))
+                })
+                .await
+                .map_err(|_| TunnelError::Transport)?
+                .map_err(|_| TunnelError::Transport)?;
+                Ok(Arc::new(Self {
+                    client: Arc::new(client),
+                    listed,
+                }))
+            })
+            .await
+            .map_err(|_| TunnelError::Runtime)?
+    }
+
+    pub fn initial_targets(&self) -> Vec<ListedGatewayTarget> {
+        self.listed.clone()
+    }
+
+    pub async fn refresh_targets(&self) -> Result<Vec<ListedGatewayTarget>, TunnelError> {
+        let client = self.client.clone();
+        runtime()?
+            .spawn(async move {
+                tokio::time::timeout(Duration::from_secs(4), client.targets())
+                    .await
+                    .map_err(|_| TunnelError::Transport)?
+                    .map(|targets| as_listed(targets.targets))
+                    .map_err(|_| TunnelError::Transport)
+            })
+            .await
+            .map_err(|_| TunnelError::Runtime)?
+    }
+
+    pub async fn open_target(
+        &self,
+        endpoint: String,
+        environment: String,
+    ) -> Result<Arc<IrohGatewayTunnel>, TunnelError> {
+        let endpoint = endpoint
+            .parse::<EndpointId>()
+            .map_err(|_| TunnelError::InvalidRoute)?;
+        let target =
+            GatewayTarget::new(endpoint, environment).map_err(|_| TunnelError::InvalidRoute)?;
+        let client = self.client.clone();
+        runtime()?
+            .spawn(async move {
+                let lease = client
+                    .listen(target, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                    .await
+                    .map_err(|_| TunnelError::Transport)?;
+                Ok(Arc::new(IrohGatewayTunnel {
+                    port: lease.local_addr().port(),
+                    forwarder: Mutex::new(Some(lease)),
+                }))
+            })
+            .await
+            .map_err(|_| TunnelError::Runtime)?
+    }
+
+    pub async fn network_changed(&self) -> Result<(), TunnelError> {
+        let client = self.client.clone();
+        runtime()?
+            .spawn(async move { client.network_changed().await })
+            .await
+            .map_err(|_| TunnelError::Runtime)
+    }
+
+    pub async fn close(&self) -> Result<(), TunnelError> {
+        let client = self.client.clone();
+        runtime()?
+            .spawn(async move { client.shutdown().await })
+            .await
+            .map_err(|_| TunnelError::Runtime)
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct IrohGatewayTunnel {
+    port: u16,
+    forwarder: Mutex<Option<GatewayForwarder>>,
+}
+
+#[uniffi::export]
+impl IrohGatewayTunnel {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub async fn close(&self) -> Result<(), TunnelError> {
+        let forwarder = self
+            .forwarder
+            .lock()
+            .map_err(|_| TunnelError::Runtime)?
+            .take();
+        if let Some(forwarder) = forwarder {
+            runtime()?
+                .spawn(forwarder.shutdown())
+                .await
+                .map_err(|_| TunnelError::Runtime)?
                 .map_err(|_| TunnelError::Transport)?;
         }
         Ok(())
@@ -194,15 +351,26 @@ mod tests {
                 let key = SecretKey::generate();
                 let admission = Admission::new();
                 let host = Host::bind(
-                    SecretKey::generate(), Network::Loopback,
+                    SecretKey::generate(),
+                    Network::Loopback,
                     HostConfig::new(backend.local_addr().unwrap(), admission.clone()),
-                ).await.unwrap();
+                )
+                .await
+                .unwrap();
                 let forwarder = Forwarder::bind(
-                    key.clone(), Network::Loopback, host.addr(), loopback, Limits::default(),
-                ).await.unwrap();
+                    key.clone(),
+                    Network::Loopback,
+                    host.addr(),
+                    loopback,
+                    Limits::default(),
+                )
+                .await
+                .unwrap();
                 let local = forwarder.local_addr();
                 let endpoint_id = forwarder.id();
-                let tunnel = Arc::new(IrohTunnel { forwarder: Mutex::new(Some(forwarder)) });
+                let tunnel = Arc::new(IrohTunnel {
+                    forwarder: Mutex::new(Some(forwarder)),
+                });
 
                 let mut denied = TcpStream::connect(local).await.unwrap();
                 let _ = denied.write_all(b"failed request").await;
@@ -213,9 +381,15 @@ mod tests {
                 assert!(admission.grant(key.public()));
 
                 let wake = tunnel.clone();
-                tokio::task::spawn_blocking(move || wake.network_changed()).await.unwrap().unwrap();
+                tokio::task::spawn_blocking(move || wake.network_changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(tunnel.port().unwrap(), Some(local.port()));
-                assert_eq!(tunnel.forwarder.lock().unwrap().as_ref().unwrap().id(), endpoint_id);
+                assert_eq!(
+                    tunnel.forwarder.lock().unwrap().as_ref().unwrap().id(),
+                    endpoint_id
+                );
                 let mut connection = TcpStream::connect(local).await.unwrap();
                 connection.write_all(b"first").await.unwrap();
                 let (mut service, _) = backend.accept().await.unwrap();
@@ -227,7 +401,10 @@ mod tests {
                 assert_eq!(&request, b"ready");
 
                 let wake = tunnel.clone();
-                tokio::task::spawn_blocking(move || wake.network_changed()).await.unwrap().unwrap();
+                tokio::task::spawn_blocking(move || wake.network_changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
                 connection.write_all(b"after").await.unwrap();
                 service.read_exact(&mut request).await.unwrap();
                 assert_eq!(&request, b"after");
@@ -237,10 +414,14 @@ mod tests {
                 assert_eq!(tunnel.port().unwrap(), Some(local.port()));
                 assert_eq!(host.stats().backend_attempts, 1);
 
-                tokio::task::spawn_blocking(move || tunnel.close()).await.unwrap().unwrap();
+                tokio::task::spawn_blocking(move || tunnel.close())
+                    .await
+                    .unwrap()
+                    .unwrap();
                 host.shutdown().await.unwrap();
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
         });
     }
-
 }

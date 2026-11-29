@@ -28,6 +28,10 @@ use tokio::{
     time::{Instant, sleep_until, timeout, timeout_at},
 };
 
+use crate::gateway::{
+    GATEWAY_ALPN, GatewayAdmission, GatewayTarget, GatewayTargets, Request, Status, read_status,
+};
+
 pub const ALPN: &[u8] = b"t3-code-ls/connect/1";
 const REJECTED: u32 = 1;
 const SHUTDOWN: u32 = 2;
@@ -108,7 +112,7 @@ async fn endpoint(
     key: SecretKey,
     network: Network,
     limits: &Limits,
-    accepts_connections: bool,
+    alpns: Vec<Vec<u8>>,
 ) -> Result<Endpoint, BridgeError> {
     limits.validate()?;
     let quic = QuicTransportConfig::builder()
@@ -132,11 +136,6 @@ async fn endpoint(
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom(relays))
         }
         Network::Public => Endpoint::builder(presets::N0),
-    };
-    let alpns = if accepts_connections {
-        vec![ALPN.to_vec()]
-    } else {
-        Vec::new()
     };
     let endpoint = builder
         .secret_key(key)
@@ -236,6 +235,7 @@ pub struct HostConfig {
     pub target: SocketAddr,
     pub admission: Admission,
     pub limits: Limits,
+    gateway: Option<GatewayAdmission>,
 }
 
 impl HostConfig {
@@ -244,7 +244,12 @@ impl HostConfig {
             target,
             admission,
             limits: Limits::default(),
+            gateway: None,
         }
+    }
+    pub fn with_gateway(mut self, gateway: GatewayAdmission) -> Self {
+        self.gateway = Some(gateway);
+        self
     }
 }
 
@@ -253,6 +258,7 @@ pub struct Stats {
     pub rejected_peers: u64,
     pub backend_attempts: u64,
     pub failed_streams: u64,
+    pub gateway_connections: u64,
 }
 
 #[derive(Debug, Default)]
@@ -260,6 +266,7 @@ struct Counters {
     rejected_peers: AtomicU64,
     backend_attempts: AtomicU64,
     failed_streams: AtomicU64,
+    gateway_connections: AtomicU64,
 }
 
 impl Counters {
@@ -268,6 +275,7 @@ impl Counters {
             rejected_peers: self.rejected_peers.load(Ordering::Relaxed),
             backend_attempts: self.backend_attempts.load(Ordering::Relaxed),
             failed_streams: self.failed_streams.load(Ordering::Relaxed),
+            gateway_connections: self.gateway_connections.load(Ordering::Relaxed),
         }
     }
 }
@@ -291,7 +299,11 @@ impl Host {
                 "backend target port must be nonzero",
             ));
         }
-        let endpoint = endpoint(key, network, &config.limits, true).await?;
+        let mut alpns = vec![ALPN.to_vec()];
+        if config.gateway.is_some() {
+            alpns.push(GATEWAY_ALPN.to_vec());
+        }
+        let endpoint = endpoint(key, network, &config.limits, alpns).await?;
         let (cancel, receiver) = watch::channel(false);
         let counters = Arc::new(Counters::default());
         let task = tokio::spawn(serve(endpoint.clone(), config, receiver, counters.clone()));
@@ -394,6 +406,16 @@ async fn serve_connection(
         connection.close(REJECTED.into(), b"peer not granted");
         return;
     };
+    let gateway = if connection.alpn() == GATEWAY_ALPN {
+        let Some(gateway) = config.gateway.clone() else {
+            connection.close(REJECTED.into(), b"gateway not configured");
+            return;
+        };
+        counters.gateway_connections.fetch_add(1, Ordering::Relaxed);
+        Some(gateway)
+    } else {
+        None
+    };
     let streams = Arc::new(Semaphore::new(
         config.limits.streams_per_connection as usize,
     ));
@@ -423,15 +445,18 @@ async fn serve_connection(
                 };
                 let config = config.clone();
                 let counters = counters.clone();
+                let gateway = gateway.clone();
                 tasks.spawn(async move {
                     let _permits = (local_permit, global_permit);
-                    counters.backend_attempts.fetch_add(1, Ordering::Relaxed);
-                    let result = async {
-                        let socket = timeout(config.limits.connect_timeout, TcpStream::connect(config.target)).await
-                            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend connection timed out"))??;
-                        socket.set_nodelay(true)?;
-                        bridge(socket, &mut send, &mut recv, config.limits.io_timeout).await
-                    }.await;
+                    let result = match gateway {
+                        Some(gateway) => serve_gateway_stream(
+                            &gateway, peer, &config.limits, &counters, &mut send, &mut recv,
+                        ).await,
+                        None => async {
+                            let socket = connect_backend(config.target, &config.limits, &counters).await?;
+                            bridge(socket, &mut send, &mut recv, config.limits.io_timeout).await
+                        }.await,
+                    };
                     if result.is_err() {
                         counters.failed_streams.fetch_add(1, Ordering::Relaxed);
                         let _ = send.reset(STREAM_FAILED.into());
@@ -443,6 +468,73 @@ async fn serve_connection(
     }
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
+}
+
+async fn connect_backend(
+    address: SocketAddr,
+    limits: &Limits,
+    counters: &Counters,
+) -> io::Result<TcpStream> {
+    counters.backend_attempts.fetch_add(1, Ordering::Relaxed);
+    let socket = timeout(limits.connect_timeout, TcpStream::connect(address))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend connection timed out"))??;
+    socket.set_nodelay(true)?;
+    Ok(socket)
+}
+
+async fn reply_status(send: &mut iroh::endpoint::SendStream, status: Status) -> io::Result<()> {
+    send.write_u8(status as u8).await?;
+    send.shutdown().await
+}
+
+async fn serve_gateway_stream(
+    gateway: &GatewayAdmission,
+    caller: EndpointId,
+    limits: &Limits,
+    counters: &Counters,
+    send: &mut iroh::endpoint::SendStream,
+    recv: &mut iroh::endpoint::RecvStream,
+) -> io::Result<()> {
+    let request = timeout(limits.connect_timeout, Request::read(recv))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway request timed out"))?;
+    match request {
+        Ok(Request::List) => {
+            let (revision, targets) = gateway.targets(caller);
+            timeout(limits.connect_timeout, async {
+                if targets.is_empty() {
+                    return reply_status(send, Status::Denied).await;
+                }
+                GatewayTargets { revision, targets }.write(send).await?;
+                send.shutdown().await
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway response timed out"))?
+        }
+        Ok(Request::Open(target)) => {
+            let Some(grant) = gateway.grant(caller, &target) else {
+                return reply_status(send, Status::Denied).await;
+            };
+            tokio::select! {
+                biased;
+                _ = gateway.revoked(caller, &target, grant) => {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "gateway grant revoked"))
+                }
+                result = async {
+                    let socket = match connect_backend(grant.address, limits, counters).await {
+                        Ok(socket) => socket,
+                        Err(_) => return reply_status(send, Status::Unavailable).await,
+                    };
+                    timeout(limits.connect_timeout, send.write_u8(Status::Ok as u8))
+                        .await
+                        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway response timed out"))??;
+                    bridge(socket, send, recv, limits.io_timeout).await
+                } => result,
+            }
+        }
+        Err(_) => reply_status(send, Status::InvalidRequest).await,
+    }
 }
 
 async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
@@ -499,7 +591,7 @@ impl Forwarder {
     ) -> Result<Self, BridgeError> {
         require_loopback(listen)?;
         limits.validate()?;
-        let endpoint = endpoint(key, network, &limits, false).await?;
+        let endpoint = endpoint(key, network, &limits, Vec::new()).await?;
         let listener = match TcpListener::bind(listen).await {
             Ok(listener) => listener,
             Err(error) => {
@@ -717,16 +809,18 @@ struct ConnectionCache {
     retry_at: Option<Instant>,
     blocked: Option<(ConnectionFailure, String)>,
     wakeups: watch::Receiver<RetryWakeup>,
+    alpn: &'static [u8],
 }
 
 impl ConnectionCache {
-    fn new(wakeups: watch::Receiver<RetryWakeup>) -> Self {
+    fn new(wakeups: watch::Receiver<RetryWakeup>, alpn: &'static [u8]) -> Self {
         Self {
             live: None,
             retry: RetryPolicy::new(),
             retry_at: None,
             blocked: None,
             wakeups,
+            alpn,
         }
     }
 
@@ -847,7 +941,7 @@ async fn cached_connection(
     // Exactly one handshake per request. A failed dial returns to its TCP
     // caller; only a later request can use the next retry deadline. No bytes
     // have been read from that TCP connection at this point.
-    match timeout_at(expires, endpoint.connect(remote, ALPN)).await {
+    match timeout_at(expires, endpoint.connect(remote, cached.alpn)).await {
         Ok(Ok(connection)) => {
             cached.live = Some(LiveConnection::new(connection.clone()));
             Ok(connection)
@@ -879,7 +973,7 @@ async fn forward(
     mut stop: watch::Receiver<bool>,
     wakeups: watch::Receiver<RetryWakeup>,
 ) -> Result<(), BridgeError> {
-    let cached = Arc::new(Mutex::new(ConnectionCache::new(wakeups)));
+    let cached = Arc::new(Mutex::new(ConnectionCache::new(wakeups, ALPN)));
     let streams = Arc::new(Semaphore::new(limits.total_streams));
     let mut tasks = JoinSet::new();
     let result = loop {
@@ -922,6 +1016,217 @@ async fn forward(
     result
 }
 
+struct GatewayConnection {
+    endpoint: Endpoint,
+    remote: EndpointAddr,
+    limits: Limits,
+    cache: Mutex<ConnectionCache>,
+    streams: Arc<Semaphore>,
+}
+
+impl GatewayConnection {
+    async fn connection(&self) -> Result<Connection, BridgeError> {
+        cached_connection(
+            &self.cache,
+            &self.endpoint,
+            self.remote.clone(),
+            self.limits.connect_timeout,
+        )
+        .await
+    }
+
+    async fn request(
+        &self,
+        request: Request,
+    ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), BridgeError> {
+        let connection = self.connection().await?;
+        timeout(self.limits.connect_timeout, async {
+            let (mut send, recv) = connection.open_bi().await.map_err(transport)?;
+            request.write(&mut send).await?;
+            Ok((send, recv))
+        })
+        .await
+        .map_err(|_| connection_timeout())?
+    }
+}
+
+pub struct GatewayClient {
+    connection: Arc<GatewayConnection>,
+    stop: watch::Sender<bool>,
+    wakeups: watch::Sender<RetryWakeup>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl GatewayClient {
+    pub async fn bind(
+        key: SecretKey,
+        network: Network,
+        remote: EndpointAddr,
+        limits: Limits,
+    ) -> Result<Self, BridgeError> {
+        let endpoint = endpoint(key, network, &limits, Vec::new()).await?;
+        let (wakeups, retry) = watch::channel(RetryWakeup::Explicit);
+        Ok(Self {
+            connection: Arc::new(GatewayConnection {
+                endpoint,
+                remote,
+                streams: Arc::new(Semaphore::new(limits.total_streams)),
+                limits,
+                cache: Mutex::new(ConnectionCache::new(retry, GATEWAY_ALPN)),
+            }),
+            stop: watch::channel(false).0,
+            wakeups,
+            runtime: tokio::runtime::Handle::current(),
+        })
+    }
+
+    pub async fn targets(&self) -> Result<GatewayTargets, BridgeError> {
+        let mut stop = self.stop.subscribe();
+        if *stop.borrow() {
+            return Err(gateway_stopped());
+        }
+        let gateway = &self.connection;
+        tokio::select! {
+            biased;
+            _ = stop.changed() => Err(gateway_stopped()),
+            result = async {
+                let (mut send, mut recv) = gateway.request(Request::List).await?;
+                send.shutdown().await?;
+                timeout(gateway.limits.connect_timeout, GatewayTargets::read(&mut recv))
+                    .await.map_err(|_| connection_timeout())?.map_err(BridgeError::from)
+            } => result,
+        }
+    }
+
+    pub async fn listen(
+        &self,
+        target: GatewayTarget,
+        listen: SocketAddr,
+    ) -> Result<GatewayForwarder, BridgeError> {
+        require_loopback(listen)?;
+        let gateway_stop = self.stop.subscribe();
+        if *gateway_stop.borrow() {
+            return Err(gateway_stopped());
+        }
+        let listener = TcpListener::bind(listen).await?;
+        if *gateway_stop.borrow() {
+            return Err(gateway_stopped());
+        }
+        let address = listener.local_addr()?;
+        let (stop, receiver) = watch::channel(false);
+        let task = tokio::spawn(forward_gateway(
+            self.connection.clone(),
+            listener,
+            target,
+            receiver,
+            gateway_stop,
+        ));
+        Ok(GatewayForwarder {
+            address,
+            stop,
+            task: Some(task),
+        })
+    }
+
+    pub async fn network_changed(&self) {
+        if !*self.stop.borrow() {
+            self.connection.endpoint.network_change().await;
+            self.wakeups.send_replace(RetryWakeup::NetworkChanged);
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if !self.stop.send_replace(true) {
+            self.connection.endpoint.close().await;
+        }
+    }
+}
+
+impl Drop for GatewayClient {
+    fn drop(&mut self) {
+        if !self.stop.send_replace(true) {
+            let endpoint = self.connection.endpoint.clone();
+            self.runtime.spawn(async move { endpoint.close().await });
+        }
+    }
+}
+
+fn gateway_stopped() -> BridgeError {
+    io::Error::new(io::ErrorKind::NotConnected, "gateway stopped").into()
+}
+
+pub struct GatewayForwarder {
+    address: SocketAddr,
+    stop: watch::Sender<bool>,
+    task: Option<JoinHandle<Result<(), BridgeError>>>,
+}
+
+impl GatewayForwarder {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), BridgeError> {
+        self.stop.send_replace(true);
+        if let Some(task) = self.task.take() {
+            task.await??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GatewayForwarder {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+
+async fn forward_gateway(
+    gateway: Arc<GatewayConnection>,
+    listener: TcpListener,
+    target: GatewayTarget,
+    mut stop: watch::Receiver<bool>,
+    mut gateway_stop: watch::Receiver<bool>,
+) -> Result<(), BridgeError> {
+    let mut streams = JoinSet::new();
+    let result = loop {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => break Ok(()),
+            _ = gateway_stop.changed() => break Ok(()),
+            Some(_) = streams.join_next(), if !streams.is_empty() => {},
+            accepted = listener.accept() => {
+                let socket = match accepted {
+                    Ok((socket, _)) => socket,
+                    Err(error) if matches!(error.kind(),
+                        io::ErrorKind::Interrupted
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset) => continue,
+                    Err(error) => break Err(error.into()),
+                };
+                let Ok(permit) = gateway.streams.clone().try_acquire_owned() else { continue; };
+                let gateway = gateway.clone();
+                let target = target.clone();
+                streams.spawn(async move {
+                    let _permit = permit;
+                    let Ok((mut send, mut recv)) = gateway.request(Request::Open(target)).await else { return; };
+                    let accepted = timeout(gateway.limits.connect_timeout, read_status(&mut recv)).await;
+                    if !matches!(accepted, Ok(Ok(())))
+                        || socket.set_nodelay(true).is_err()
+                        || bridge(socket, &mut send, &mut recv, gateway.limits.io_timeout).await.is_err()
+                    {
+                        let _ = send.reset(STREAM_FAILED.into());
+                        let _ = recv.stop(STREAM_FAILED.into());
+                    }
+                });
+            }
+        }
+    };
+    streams.abort_all();
+    while streams.join_next().await.is_some() {}
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,7 +1249,7 @@ mod tests {
             .await
             .unwrap();
             let limits = Limits::default();
-            let endpoint = endpoint(key, Network::Loopback, &limits, false)
+            let endpoint = endpoint(key, Network::Loopback, &limits, Vec::new())
                 .await
                 .unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1002,7 +1307,7 @@ mod tests {
             .await
             .unwrap();
         let (_wakeups, receiver) = watch::channel(RetryWakeup::Explicit);
-        let cached = Mutex::new(ConnectionCache::new(receiver));
+        let cached = Mutex::new(ConnectionCache::new(receiver, ALPN));
         let blocked = cached.lock().await;
         let remote = EndpointAddr::new(SecretKey::generate().public());
         let result = timeout(
@@ -1063,7 +1368,7 @@ mod tests {
             .await
             .unwrap();
         let (_sender, receiver) = watch::channel(RetryWakeup::Explicit);
-        let mut state = ConnectionCache::new(receiver);
+        let mut state = ConnectionCache::new(receiver, ALPN);
         state.record_failure(
             ConnectionFailure::Transient,
             false,
@@ -1101,7 +1406,7 @@ mod tests {
                 .await
                 .unwrap();
             let (sender, receiver) = watch::channel(RetryWakeup::Explicit);
-            let mut state = ConnectionCache::new(receiver);
+            let mut state = ConnectionCache::new(receiver, ALPN);
             state.record_failure(
                 ConnectionFailure::Transient,
                 false,
@@ -1143,14 +1448,19 @@ mod tests {
     #[tokio::test]
     async fn an_actual_dial_timeout_counts_once_before_releasing_the_cache() {
         let limits = Limits::default();
-        let endpoint = endpoint(SecretKey::generate(), Network::Loopback, &limits, false)
-            .await
-            .unwrap();
+        let endpoint = endpoint(
+            SecretKey::generate(),
+            Network::Loopback,
+            &limits,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let remote = EndpointAddr::new(SecretKey::generate().public())
             .with_ip_addr(silent.local_addr().unwrap());
         let (_sender, receiver) = watch::channel(RetryWakeup::Explicit);
-        let cached = Mutex::new(ConnectionCache::new(receiver));
+        let cached = Mutex::new(ConnectionCache::new(receiver, ALPN));
         let result = cached_connection(&cached, &endpoint, remote, Duration::from_millis(50)).await;
         assert!(
             matches!(result, Err(BridgeError::Io(error)) if error.kind() == io::ErrorKind::TimedOut)

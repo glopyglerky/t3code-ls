@@ -256,11 +256,32 @@ export const make = Effect.gen(function* () {
       return yield* resolver.prepare(routeEntry(entry, route));
     }
     const { iroh: peer, ...saved } = profile;
-    const endpoint = yield* iroh.open(peer);
+    const parent = yield* Effect.scope;
+    const gatewayAttempt = yield* Scope.fork(parent);
+    const expectedEnvironmentId = entry.target.environmentId;
+    const opened = yield* iroh.open(peer, { expectedEnvironmentId }).pipe(
+      Effect.provideService(Scope.Scope, gatewayAttempt),
+      Effect.onError(() => Scope.close(gatewayAttempt, Exit.void)),
+    );
+    const gatewayUsable =
+      opened.viaGateway === true
+        ? (yield* checkDescriptor(opened.httpBaseUrl, expectedEnvironmentId, true)) === "answered"
+        : true;
+    let endpoint = opened;
+    if (!gatewayUsable) {
+      yield* Scope.close(gatewayAttempt, Exit.void);
+      endpoint = yield* iroh.open(peer, { expectedEnvironmentId, directOnly: true });
+    }
     return yield* resolver.prepare(
       routeEntry(entry, {
         target: route.target,
-        profile: Option.some(new BearerConnectionProfile({ ...saved, ...endpoint })),
+        profile: Option.some(
+          new BearerConnectionProfile({
+            ...saved,
+            httpBaseUrl: endpoint.httpBaseUrl,
+            wsBaseUrl: endpoint.wsBaseUrl,
+          }),
+        ),
       }),
       { transport: "iroh" },
     );

@@ -1,7 +1,7 @@
 //! Operational peer allowlist; a file is configuration, never client authorization.
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{Admission, EndpointId};
 
@@ -24,47 +24,7 @@ impl AdmissionFile {
 
     /// Validate the entire file before changing a single active grant.
     pub fn reload(&self) -> io::Result<bool> {
-        if fs::symlink_metadata(&self.path)?.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "peer file cannot be a symlink",
-            ));
-        }
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let file = options.open(&self.path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "peer file must be a regular file no larger than 64 KiB",
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.mode() & 0o022 != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "peer file must not be group/world writable",
-                ));
-            }
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "peer file exceeded 64 KiB",
-            ));
-        }
-        let source = String::from_utf8(bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "peer file must be UTF-8"))?;
+        let source = read_private_file(&self.path)?;
         let mut peers = Vec::new();
         for line in source.lines() {
             let candidate = line.split('#').next().unwrap_or("").trim();
@@ -95,4 +55,48 @@ impl AdmissionFile {
             .reconcile(&peers)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
+}
+
+pub(crate) fn read_private_file(path: &Path) -> io::Result<String> {
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "policy file cannot be a symlink",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "policy file must be a regular file no larger than 64 KiB",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "policy file must not be group/world writable",
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "policy file exceeded 64 KiB",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "policy file must be UTF-8"))
 }

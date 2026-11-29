@@ -104,6 +104,33 @@ public final class T3IrohModule: Module {
             ]
         }
 
+        AsyncFunction("prepareGateway") {
+            (endpoint: String, addresses: [String], relay: String?) async throws -> [String: Any] in
+            let (handle, targets) = try await self.tunnels.prepareGateway(
+                endpoint: endpoint, addresses: addresses, relay: relay
+            )
+            return ["handle": handle.uuidString, "targets": targets.map(Self.gatewayTarget)]
+        }
+
+        AsyncFunction("refreshGateway") { (handle: String) async throws -> [[String: String]] in
+            guard let id = UUID(uuidString: handle) else { throw Failure.invalidHandle }
+            return try await self.tunnels.refreshGateway(handle: id).map(Self.gatewayTarget)
+        }
+
+        AsyncFunction("openGatewayTarget") {
+            (handle: String, endpoint: String, environment: String) async throws -> [String: String] in
+            guard let id = UUID(uuidString: handle) else { throw Failure.invalidHandle }
+            let lease = try await self.tunnels.openGatewayTarget(
+                handle: id, endpoint: endpoint, environment: environment
+            )
+            return ["handle": lease.handle.uuidString, "port": String(lease.port)]
+        }
+
+        AsyncFunction("closeGateway") { (handle: String) async throws in
+            guard let id = UUID(uuidString: handle) else { throw Failure.invalidHandle }
+            try await self.tunnels.closeGateway(handle: id)
+        }
+
         AsyncFunction("close") { (handle: String) async throws in
             guard let id = UUID(uuidString: handle) else { throw Failure.invalidHandle }
             try await self.tunnels.close(handle: id)
@@ -149,6 +176,10 @@ public final class T3IrohModule: Module {
             }
             Task { await self.tunnels.closeAll() }
         }
+    }
+
+    private static func gatewayTarget(_ target: ListedGatewayTarget) -> [String: String] {
+        ["endpoint": target.endpoint, "environment": target.environment]
     }
 
     private static func enrollmentId(_ url: URL) -> String? {

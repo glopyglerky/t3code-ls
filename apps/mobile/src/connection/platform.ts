@@ -27,6 +27,7 @@ import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
 import * as EnvironmentOwnedDataCleanup from "./environment-owned-data-cleanup";
 import * as ConnectionStorage from "./storage";
+import { irohGateway } from "./iroh-gateway-platform";
 import { subscribeNetworkConnectivity, subscribeNetworkPathWakeups } from "./network-path-wakeups";
 
 function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "online" {
@@ -70,7 +71,10 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
     Effect.sync(() =>
       subscribeNetworkPathWakeups(
         Network,
-        () => Queue.offerUnsafe(queue, "network-changed"),
+        () => {
+          void irohGateway?.refresh(true);
+          Queue.offerUnsafe(queue, "network-changed");
+        },
         nativeIroh?.networkChanged === undefined ? null : nativeIroh,
       ),
     ),
@@ -213,7 +217,7 @@ const layerCapabilities = Layer.effectContext(
       ),
       Context.add(ClientCapabilities.IrohTransport, {
         available: nativeIroh !== null,
-        open: (peer) => {
+        open: (peer, options) => {
           const module = nativeIroh;
           const unavailable = () =>
             new ConnectionTransientError({
@@ -221,12 +225,31 @@ const layerCapabilities = Layer.effectContext(
               detail: m(msg("The Iroh tunnel is unavailable on this device.")),
             });
           if (module === null) return Effect.fail(unavailable());
+          const target =
+            options?.directOnly || options === undefined
+              ? undefined
+              : { endpoint: peer.endpointId, environment: options.expectedEnvironmentId };
           return Effect.acquireRelease(
             Effect.tryPromise({
-              try: () => module.open(peer.endpointId, peer.addresses, peer.relay),
+              try: async () => {
+                const canUpgrade = target !== undefined && !irohGateway?.covers(target);
+                const gatewayLease =
+                  target === undefined ? undefined : await irohGateway?.open(target);
+                if (gatewayLease !== undefined)
+                  return { ...gatewayLease, viaGateway: true as const };
+
+                const direct = await module.open(peer.endpointId, peer.addresses, peer.relay);
+                if (canUpgrade && target !== undefined)
+                  irohGateway?.trackFallback(direct.handle, target);
+                return direct;
+              },
               catch: unavailable,
             }),
-            (lease) => Effect.promise(() => module.close(lease.handle).catch(() => undefined)),
+            (lease) =>
+              Effect.promise(() => {
+                irohGateway?.forgetFallback(lease.handle);
+                return module.close(lease.handle).catch(() => undefined);
+              }),
           ).pipe(
             Effect.flatMap((lease) => {
               const port = Number(lease.port);
@@ -234,6 +257,7 @@ const layerCapabilities = Layer.effectContext(
                 ? Effect.succeed({
                     httpBaseUrl: `http://127.0.0.1:${port}`,
                     wsBaseUrl: `ws://127.0.0.1:${port}`,
+                    ...("viaGateway" in lease ? { viaGateway: true as const } : {}),
                   })
                 : Effect.fail(unavailable());
             }),

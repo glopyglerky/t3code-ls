@@ -2752,6 +2752,7 @@ dependencies = [
  "fastrand",
  "iroh",
  "libc",
+ "serde",
  "serde_json",
  "t3-code-ls-core",
  "tempfile",

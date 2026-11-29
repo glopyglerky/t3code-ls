@@ -2,8 +2,8 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use clap::{Args, Parser, Subcommand};
 use t3_code_ls_transport::{
-    Admission, AdmissionFile, EndpointAddr, EndpointId, Forwarder, Host, HostConfig, Limits,
-    Network, RelayUrl, load_or_create_identity,
+    Admission, AdmissionFile, EndpointAddr, EndpointId, Forwarder, GatewayAdmission, GatewayFile,
+    Host, HostConfig, Limits, Network, RelayUrl, load_or_create_identity,
 };
 
 #[derive(Parser)]
@@ -64,8 +64,18 @@ enum Command {
         /// Rejected reloads retain the previous complete allowlist.
         #[arg(long, conflicts_with = "allow")]
         allow_file: Option<PathBuf>,
+        /// Private JSON policy for explicit gateway callers and fixed loopback targets.
+        #[arg(long)]
+        gateway_file: Option<PathBuf>,
         #[command(flatten)]
         routing: Routing,
+    },
+    /// Validate gateway and peer policy files without loading a key or binding a socket.
+    CheckGateway {
+        #[arg(long)]
+        allow_file: PathBuf,
+        #[arg(long)]
+        gateway_file: PathBuf,
     },
     /// Bind a local loopback port and forward bytes to one pinned remote endpoint.
     Forward {
@@ -93,18 +103,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let key = load_or_create_identity(&identity)?;
             println!("{}", key.public());
         }
+        Command::CheckGateway {
+            allow_file,
+            gateway_file,
+        } => {
+            let admission = Admission::new();
+            AdmissionFile::load(allow_file, admission.clone())?;
+            GatewayFile::load(gateway_file, GatewayAdmission::default(), admission)?;
+        }
         Command::Serve {
             identity,
             target,
             allow,
             allow_file,
+            gateway_file,
             routing,
         } => {
             let key = load_or_create_identity(&identity)?;
             let admission = Admission::new();
             #[cfg(not(unix))]
-            if allow_file.is_some() {
-                return Err("--allow-file requires Unix SIGHUP support".into());
+            if allow_file.is_some() || gateway_file.is_some() {
+                return Err("policy file reload requires Unix SIGHUP support".into());
             }
             let reload = if let Some(path) = allow_file {
                 Some(AdmissionFile::load(path, admission.clone())?)
@@ -112,8 +131,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 admission.reconcile(&allow)?;
                 None
             };
-            let host =
-                Host::bind(key, routing.network(), HostConfig::new(target, admission)).await?;
+            let gateway = GatewayAdmission::default();
+            let gateway_reload = gateway_file
+                .map(|path| GatewayFile::load(path, gateway.clone(), admission.clone()))
+                .transpose()?;
+            let mut config = HostConfig::new(target, admission);
+            if gateway_reload.is_some() {
+                config = config.with_gateway(gateway);
+            }
+            let host = Host::bind(key, routing.network(), config).await?;
             if routing.uses_relay() {
                 host.online(Duration::from_secs(30)).await?;
             }
@@ -122,7 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::json!({"endpoint": host.addr(), "target": target.to_string()})
             );
             #[cfg(unix)]
-            if let Some(reload) = reload {
+            if reload.is_some() || gateway_reload.is_some() {
                 use tokio::signal::unix::{SignalKind, signal};
                 let mut hup = signal(SignalKind::hangup())?;
                 loop {
@@ -135,9 +161,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if received.is_none() {
                                 return Err("SIGHUP monitoring stopped".into());
                             }
-                            match reload.reload() {
-                                Ok(changed) => eprintln!("t3-code-ls: peer allowlist reloaded (changed={changed})"),
-                                Err(error) => eprintln!("t3-code-ls: peer allowlist reload rejected; previous grants preserved: {error}"),
+                            if let Some(file) = &reload {
+                                report_reload("peer allowlist", file.reload());
+                            }
+                            if let Some(file) = &gateway_reload {
+                                report_reload("gateway policy", file.reload());
                             }
                         }
                     }
@@ -147,7 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(not(unix))]
             {
-                let _ = reload;
+                let _ = (reload, gateway_reload);
                 tokio::signal::ctrl_c().await?;
             }
             host.shutdown().await?;
@@ -182,4 +210,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn report_reload(name: &str, result: std::io::Result<bool>) {
+    match result {
+        Ok(changed) => eprintln!("t3-code-ls: {name} reloaded (changed={changed})"),
+        Err(error) => {
+            eprintln!("t3-code-ls: {name} reload rejected; previous grants preserved: {error}")
+        }
+    }
 }

@@ -107,8 +107,9 @@ export class IrohTransport extends Context.Reference<{
   readonly available: boolean;
   readonly open: (
     peer: IrohPeer,
+    options?: { readonly expectedEnvironmentId: EnvironmentId; readonly directOnly?: boolean },
   ) => Effect.Effect<
-    { readonly httpBaseUrl: string; readonly wsBaseUrl: string },
+    { readonly httpBaseUrl: string; readonly wsBaseUrl: string; readonly viaGateway?: true },
     ConnectionAttemptError,
     Scope.Scope
   >;

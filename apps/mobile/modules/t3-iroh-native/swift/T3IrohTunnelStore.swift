@@ -4,6 +4,9 @@ import Foundation
 actor T3IrohTunnelStore {
     private let identity: T3IrohIdentity
     private var tunnels: [UUID: IrohTunnel] = [:]
+    private var gateways: [UUID: IrohGateway] = [:]
+    private var gatewayTunnels: [UUID: (gateway: UUID, tunnel: IrohGatewayTunnel)] = [:]
+    private var closed = false
 
     init(keychainService: String) {
         identity = T3IrohIdentity(service: keychainService)
@@ -28,6 +31,7 @@ actor T3IrohTunnelStore {
     }
 
     func open(endpoint: String, addresses: [String], relay: String?) throws -> Lease {
+        guard !closed else { throw Failure.unavailable }
         let tunnel = try IrohTunnel.open(
             secretKey: peerKey(endpoint), remote: endpoint, addresses: addresses, relay: relay
         )
@@ -37,21 +41,72 @@ actor T3IrohTunnelStore {
         return Lease(handle: handle, port: port)
     }
 
-    func networkChanged() {
+    func prepareGateway(endpoint: String, addresses: [String], relay: String?) async throws -> (UUID, [ListedGatewayTarget]) {
+        guard !closed else { throw Failure.unavailable }
+        let gateway = try await IrohGateway.connect(
+            secretKey: peerKey(endpoint), remote: endpoint, addresses: addresses, relay: relay
+        )
+        guard !closed else {
+            try? await gateway.close()
+            throw Failure.unavailable
+        }
+        let handle = UUID()
+        gateways[handle] = gateway
+        return (handle, gateway.initialTargets())
+    }
+
+    func refreshGateway(handle: UUID) async throws -> [ListedGatewayTarget] {
+        guard let gateway = gateways[handle] else { throw Failure.unavailable }
+        return try await gateway.refreshTargets()
+    }
+
+    func openGatewayTarget(handle: UUID, endpoint: String, environment: String) async throws -> Lease {
+        guard let gateway = gateways[handle] else { throw Failure.unavailable }
+        let tunnel = try await gateway.openTarget(endpoint: endpoint, environment: environment)
+        guard gateways[handle] != nil else {
+            try? await tunnel.close()
+            throw Failure.unavailable
+        }
+        let lease = UUID()
+        gatewayTunnels[lease] = (handle, tunnel)
+        return Lease(handle: lease, port: tunnel.port())
+    }
+
+    func closeGateway(handle: UUID) async throws {
+        guard let gateway = gateways.removeValue(forKey: handle) else { return }
+        gatewayTunnels = gatewayTunnels.filter { $0.value.gateway != handle }
+        try await gateway.close()
+    }
+
+    func networkChanged() async {
         for tunnel in tunnels.values {
             try? tunnel.networkChanged()
         }
+        for gateway in Array(gateways.values) {
+            try? await gateway.networkChanged()
+        }
     }
 
-    func closeAll() {
+    func closeAll() async {
+        closed = true
         for tunnel in tunnels.values {
             try? tunnel.close()
         }
         tunnels.removeAll()
+        let oldGateways = Array(gateways.values)
+        gateways.removeAll()
+        gatewayTunnels.removeAll()
+        for gateway in oldGateways {
+            try? await gateway.close()
+        }
     }
 
-    func close(handle: UUID) throws {
-        try tunnels.removeValue(forKey: handle)?.close()
+    func close(handle: UUID) async throws {
+        if let forwarder = gatewayTunnels.removeValue(forKey: handle) {
+            try await forwarder.tunnel.close()
+        } else {
+            try tunnels.removeValue(forKey: handle)?.close()
+        }
     }
 
     struct Lease: Sendable {

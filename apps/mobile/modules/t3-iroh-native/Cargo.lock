@@ -2942,6 +2942,7 @@ dependencies = [
  "fastrand",
  "iroh",
  "libc",
+ "serde",
  "serde_json",
  "t3-code-ls-core",
  "thiserror 2.0.21",

@@ -15,6 +15,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { m } from "../i18n/messages";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
+import { configureIrohGateways } from "./iroh-gateway-platform";
 import { migrateLegacyConnectionCatalog } from "./migration";
 
 export const CONNECTION_CATALOG_KEY = "t3code.connection-catalog.v1";
@@ -177,6 +178,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     }
     yield* Ref.set(state, Option.some(migrated));
     yield* saveIrohRouteReceipt(migrated);
+    yield* Effect.promise(() => configureIrohGateways(migrated));
     return migrated;
   });
 
@@ -190,6 +192,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
           yield* setItem(CONNECTION_CATALOG_KEY, encoded);
           yield* Ref.set(state, Option.some(next));
           yield* saveIrohRouteReceipt(next);
+          yield* Effect.sync(() => void configureIrohGateways(next));
         }),
       );
     },
