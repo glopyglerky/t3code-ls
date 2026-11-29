@@ -251,3 +251,78 @@ fn failed_file_reload_preserves_last_complete_policy() {
     std::fs::write(path, valid.to_string()).unwrap();
     assert!(!file.reload().unwrap());
 }
+
+#[tokio::test]
+async fn dropped_target_is_not_replayed_or_allowed_to_interrupt_its_sibling() {
+    timeout(Duration::from_secs(12), async {
+        let failing = TcpListener::bind(local()).await.unwrap();
+        let healthy = TcpListener::bind(local()).await.unwrap();
+        let failing_port = failing.local_addr().unwrap();
+        let healthy_port = healthy.local_addr().unwrap();
+        let healthy_backend = tokio::spawn(serve_echo(healthy, b'B'));
+        let key = SecretKey::generate();
+        let admission = Admission::new();
+        admission.grant(key.public());
+        let a = target("failure");
+        let b = target("healthy");
+        let routes = GatewayAdmission::default();
+        routes
+            .replace(
+                [(a.clone(), failing_port), (b.clone(), healthy_port)],
+                [(key.public(), vec![a.clone(), b.clone()])],
+            )
+            .unwrap();
+        let host = Host::bind(
+            SecretKey::generate(),
+            Network::Loopback,
+            HostConfig::new(healthy_port, admission).with_gateway(routes),
+        )
+        .await
+        .unwrap();
+        let gateway = GatewayClient::bind(key, Network::Loopback, host.addr(), Limits::default())
+            .await
+            .unwrap();
+        gateway.targets().await.unwrap();
+        let fa = gateway.listen(a, local()).await.unwrap();
+        let fb = gateway.listen(b, local()).await.unwrap();
+
+        let mut healthy_stream = TcpStream::connect(fb.local_addr()).await.unwrap();
+        exchange(&mut healthy_stream, b'B', b"initial").await;
+        let mut first = TcpStream::connect(fa.local_addr()).await.unwrap();
+        first.write_all(b"original").await.unwrap();
+        let (mut backend, _) = failing.accept().await.unwrap();
+        let mut original = [0; 8];
+        backend.read_exact(&mut original).await.unwrap();
+        assert_eq!(&original, b"original");
+        drop(backend);
+        assert_gone(&mut first).await;
+        drop(failing);
+
+        let mut unavailable = TcpStream::connect(fa.local_addr()).await.unwrap();
+        unavailable.write_all(b"unavailable").await.unwrap();
+        assert_gone(&mut unavailable).await;
+        healthy_stream.write_all(b"still open").await.unwrap();
+        let mut received = [0; 10];
+        healthy_stream.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"still open");
+
+        let recovered = TcpListener::bind(failing_port).await.unwrap();
+        let mut fresh = TcpStream::connect(fa.local_addr()).await.unwrap();
+        fresh.write_all(b"new").await.unwrap();
+        fresh.shutdown().await.unwrap();
+        let (mut backend, _) = recovered.accept().await.unwrap();
+        let mut received = Vec::new();
+        backend.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, b"new");
+        assert_eq!(host.stats().backend_attempts, 4);
+        assert_eq!(host.stats().gateway_connections, 1);
+
+        fa.shutdown().await.unwrap();
+        fb.shutdown().await.unwrap();
+        gateway.shutdown().await;
+        host.shutdown().await.unwrap();
+        healthy_backend.abort();
+    })
+    .await
+    .unwrap();
+}
