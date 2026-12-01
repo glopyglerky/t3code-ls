@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{future::Future, io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use clap::{Args, Parser, Subcommand};
 use t3_code_ls_transport::{
@@ -139,9 +139,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if gateway_reload.is_some() {
                 config = config.with_gateway(gateway);
             }
+            let shutdown = shutdown_signal()?;
+            tokio::pin!(shutdown);
             let host = Host::bind(key, routing.network(), config).await?;
             if routing.uses_relay() {
-                host.online(Duration::from_secs(30)).await?;
+                tokio::select! {
+                    result = host.online(Duration::from_secs(30)) => result?,
+                    result = &mut shutdown => {
+                        result?;
+                        host.shutdown().await?;
+                        return Ok(());
+                    }
+                }
             }
             println!(
                 "{}",
@@ -153,7 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut hup = signal(SignalKind::hangup())?;
                 loop {
                     tokio::select! {
-                        result = tokio::signal::ctrl_c() => {
+                        result = &mut shutdown => {
                             result?;
                             break;
                         }
@@ -171,12 +180,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else {
-                tokio::signal::ctrl_c().await?;
+                shutdown.await?;
             }
             #[cfg(not(unix))]
             {
                 let _ = (reload, gateway_reload);
-                tokio::signal::ctrl_c().await?;
+                shutdown.await?;
             }
             host.shutdown().await?;
         }
@@ -196,6 +205,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for relay in remote_relay {
                 remote = remote.with_relay_url(relay);
             }
+            let shutdown = shutdown_signal()?;
             let mut forwarder =
                 Forwarder::bind(key, routing.network(), remote, listen, Limits::default()).await?;
             println!(
@@ -204,12 +214,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             tokio::select! {
                 result = forwarder.wait() => result?,
-                result = tokio::signal::ctrl_c() => result?,
+                result = shutdown => result?,
             }
             forwarder.shutdown().await?;
         }
     }
     Ok(())
+}
+
+// Service managers use SIGTERM. Register it before advertising readiness so
+// normal restarts send QUIC close instead of leaving peers on an idle timeout.
+fn shutdown_signal() -> io::Result<impl Future<Output = io::Result<()>>> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        Ok(async move {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                received = terminate.recv() => received
+                    .ok_or_else(|| io::Error::other("SIGTERM monitoring stopped")),
+            }
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(tokio::signal::ctrl_c())
+    }
 }
 
 #[cfg(unix)]
