@@ -23,6 +23,12 @@ import rootPackageJson from "../package.json" with { type: "json" };
 import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
 import gnomeCaptureBundle from "../apps/desktop/gnome-extension/bundle.json" with { type: "json" };
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
+import {
+  isLocalDesktopPreviewVersion,
+  LOCAL_PREVIEW_APP_ID,
+  LOCAL_PREVIEW_PACKAGE_NAME,
+  LOCAL_PREVIEW_PRODUCT_NAME,
+} from "../apps/desktop/src/app/LocalDesktopPreview.ts";
 
 import {
   ReleasePackageManifestError,
@@ -225,6 +231,11 @@ export class MacPasskeySigningConfigurationResolutionError extends Schema.Tagged
     return "Failed to resolve macOS passkey signing configuration.";
   }
 }
+
+export class LocalDesktopPreviewBuildConfigurationError extends Schema.TaggedError<LocalDesktopPreviewBuildConfigurationError>()(
+  "LocalDesktopPreviewBuildConfigurationError",
+  { message: Schema.String },
+) {}
 
 export class KeyringNativePackageMissingError extends Schema.TaggedError<KeyringNativePackageMissingError>()(
   "KeyringNativePackageMissingError",
@@ -1408,6 +1419,14 @@ ${associatedDomains}
   </dict>
 </plist>
 `;
+}
+
+export function renderLocalDesktopPreviewEntitlements(): string {
+  return Plist.build({
+    "com.apple.security.cs.allow-jit": true,
+    "com.apple.security.cs.allow-unsigned-executable-memory": true,
+    "com.apple.security.cs.disable-library-validation": true,
+  });
 }
 
 export function resolveFffNativeDependencies(
@@ -2798,6 +2817,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
 }
 
 export function resolveDesktopProductName(version: string): string {
+  if (isLocalDesktopPreviewVersion(version)) return LOCAL_PREVIEW_PRODUCT_NAME;
   return resolveDesktopUpdateChannel(version) === "nightly"
     ? "T3 Code (Nightly)"
     : (desktopPackageJson.productName ?? "T3 Code");
@@ -2813,17 +2833,33 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   macPasskeySigning:
     | {
         readonly entitlementsPath: string;
-        readonly provisioningProfilePath: string;
+        readonly provisioningProfilePath?: string;
       }
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
 ) {
+  const isLocalPreview = isLocalDesktopPreviewVersion(version);
+  if (
+    isLocalPreview &&
+    (platform !== "mac" ||
+      !signed ||
+      !macPasskeySigning ||
+      macPasskeySigning.provisioningProfilePath)
+  ) {
+    return yield* new LocalDesktopPreviewBuildConfigurationError({
+      message:
+        "The local preview requires a signed macOS build with its own unrestricted entitlements and no provisioning profile.",
+    });
+  }
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
+    appId: isLocalPreview ? LOCAL_PREVIEW_APP_ID : DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    artifactName: isLocalPreview
+      ? "T3-Code-Cellular-Preview-${version}-${arch}.${ext}"
+      : "T3-Code-${version}-${arch}.${ext}",
+    ...(isLocalPreview ? { forceCodeSigning: true } : {}),
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2911,31 +2947,52 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
-        CFBundleDocumentTypes: [
-          {
-            CFBundleTypeName: "Web page",
-            CFBundleTypeRole: "Viewer",
-            LSHandlerRank: "Alternate",
-            LSItemContentTypes: ["public.html", "public.xhtml"],
-          },
-        ],
+        CFBundleDocumentTypes: isLocalPreview
+          ? []
+          : [
+              {
+                CFBundleTypeName: "Web page",
+                CFBundleTypeRole: "Viewer",
+                LSHandlerRank: "Alternate",
+                LSItemContentTypes: ["public.html", "public.xhtml"],
+              },
+            ],
       },
-      protocols: [
-        {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
-        },
-        {
-          name: "Web site URL",
-          schemes: ["http", "https"],
-          role: "Viewer",
-        },
-      ],
-      ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      protocols: isLocalPreview
+        ? []
+        : [
+            {
+              name: "T3 Code",
+              schemes: ["t3code", "t3code-dev"],
+            },
+            {
+              name: "Web site URL",
+              schemes: ["http", "https"],
+              role: "Viewer",
+            },
+          ],
+      ...(signed
+        ? {
+            sign: path.join(
+              repoRoot,
+              isLocalPreview ? "scripts/sign-local-preview-macos.ts" : "scripts/sign-macos.ts",
+            ),
+          }
+        : {}),
+      ...(isLocalPreview
+        ? {
+            type: "development",
+            notarize: false,
+            preAutoEntitlements: false,
+            entitlementsInherit: macPasskeySigning?.entitlementsPath,
+          }
+        : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
-            provisioningProfile: macPasskeySigning.provisioningProfilePath,
+            ...(macPasskeySigning.provisioningProfilePath
+              ? { provisioningProfile: macPasskeySigning.provisioningProfilePath }
+              : {}),
           }
         : {}),
     };
@@ -3748,6 +3805,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
+  const isLocalPreview = isLocalDesktopPreviewVersion(appVersion);
+  if (isLocalPreview && (!options.skipBuild || options.platform !== "mac" || !options.signed)) {
+    return yield* new LocalDesktopPreviewBuildConfigurationError({
+      message:
+        "The local preview packages reviewed desktop output and unchanged qualified server/client assets with --skip-build --platform mac --signed.",
+    });
+  }
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
@@ -3836,8 +3900,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   }
 
   const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
-  yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
-  yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+  if (!isLocalPreview) {
+    yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
+    yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+  }
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
@@ -3916,7 +3982,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    options.platform === "mac" && options.signed && !isLocalPreview
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -3931,10 +3997,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         ),
       }
     : undefined;
-  const macEntitlementsPath = macPasskeySigning
-    ? path.join(stageAppDir, "entitlements.mac.plist")
-    : undefined;
+  const macEntitlementsPath =
+    macPasskeySigning || isLocalPreview
+      ? path.join(stageAppDir, "entitlements.mac.plist")
+      : undefined;
   let macWebAuthn: MacWebAuthnEntitlements | undefined;
+  if (isLocalPreview && macEntitlementsPath) {
+    macWebAuthn = { touchIdKeychainAccessGroup: undefined, browserPasskeys: false };
+    yield* fs.writeFileString(macEntitlementsPath, renderLocalDesktopPreviewEntitlements());
+  }
   if (macPasskeySigning && macEntitlementsPath) {
     if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
       return yield* new MacProvisioningProfileNotFoundError({
@@ -3973,7 +4044,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: isLocalPreview ? LOCAL_PREVIEW_PACKAGE_NAME : "t3code",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -3994,12 +4065,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.signed,
       options.mockUpdates,
       options.mockUpdateServerPort,
-      macPasskeySigning && macEntitlementsPath
-        ? {
-            entitlementsPath: macEntitlementsPath,
-            provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
-          }
-        : undefined,
+      isLocalPreview && macEntitlementsPath
+        ? { entitlementsPath: macEntitlementsPath }
+        : macPasskeySigning && macEntitlementsPath
+          ? {
+              entitlementsPath: macEntitlementsPath,
+              provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+            }
+          : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
     ),

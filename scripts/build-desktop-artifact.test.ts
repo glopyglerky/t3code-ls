@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher to verify electron-builder exclusions.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import Plist from "plist";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { createPackageWithOptions, extractFile } from "@electron/asar";
@@ -39,6 +40,7 @@ import {
   packWindowsServerAsar,
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
+  renderLocalDesktopPreviewEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -537,8 +539,35 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
       );
 
+      const localPreview = yield* createBuildConfig(
+        "mac",
+        "zip",
+        "0.1.14-local-preview.20261201.5465001",
+        true,
+        true,
+        undefined,
+        { entitlementsPath: "/stage/local-preview.plist" },
+      );
+
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
+      assert.isNull(localPreview.publish);
+      assert.equal(localPreview.appId, "co.glopyglerky.t3code.cellular-preview");
+      assert.equal(localPreview.productName, "T3 Code (Cellular Preview)");
+      assert.isTrue(localPreview.forceCodeSigning);
+      const mac = localPreview.mac as Record<string, unknown>;
+      assert.equal(mac.type, "development");
+      assert.isFalse(mac.notarize);
+      assert.isFalse(mac.preAutoEntitlements);
+      assert.deepEqual(mac.protocols, []);
+      assert.deepEqual((mac.extendInfo as Record<string, unknown>).CFBundleDocumentTypes, []);
+      assert.isUndefined(mac.provisioningProfile);
+      assert.equal(mac.entitlementsInherit, "/stage/local-preview.plist");
+      assert.deepEqual(Plist.parse(renderLocalDesktopPreviewEntitlements()), {
+        "com.apple.security.cs.allow-jit": true,
+        "com.apple.security.cs.allow-unsigned-executable-memory": true,
+        "com.apple.security.cs.disable-library-validation": true,
+      });
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",

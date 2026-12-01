@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { isLocalDesktopPreviewVersion } from "../app/LocalDesktopPreview.ts";
 import {
   DEFAULT_LINUX_PASSWORD_STORE,
   normalizeLinuxPasswordStorePreference,
@@ -148,6 +149,15 @@ export class DesktopSettingsWriteError extends Schema.TaggedError<DesktopSetting
   }
 }
 
+export class DesktopLocalEnvironmentUnavailableError extends Schema.TaggedError<DesktopLocalEnvironmentUnavailableError>()(
+  "DesktopLocalEnvironmentUnavailableError",
+  {},
+) {
+  override get message(): string {
+    return "This local preview connects to existing environments and cannot start a local server.";
+  }
+}
+
 export class DesktopAppSettings extends Context.Service<
   DesktopAppSettings,
   {
@@ -155,7 +165,10 @@ export class DesktopAppSettings extends Context.Service<
     readonly get: Effect.Effect<DesktopSettings>;
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
-    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    ) => Effect.Effect<
+      DesktopSettingsChange,
+      DesktopSettingsWriteError | DesktopLocalEnvironmentUnavailableError
+    >;
     readonly setMainWindowBounds: (
       bounds: DesktopWindowBounds,
       isMaximized: boolean,
@@ -190,6 +203,7 @@ export class DesktopAppSettings extends Context.Service<
 export function resolveDefaultDesktopSettings(appVersion: string): DesktopSettings {
   return {
     ...DEFAULT_DESKTOP_SETTINGS,
+    localEnvironmentEnabled: !isLocalDesktopPreviewVersion(appVersion),
     updateChannel: desktopUpdateChannelOf(appVersion),
   };
 }
@@ -225,7 +239,8 @@ function normalizeDesktopSettingsDocument(
     (parsed.wslBackendEnabled === undefined && parsed.wslMode === "wsl");
 
   return {
-    localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
+    localEnvironmentEnabled:
+      !isLocalDesktopPreviewVersion(appVersion) && parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
@@ -595,7 +610,9 @@ export const make = Effect.gen(function* () {
     setLocalEnvironmentEnabled: Effect.fn("desktop.settings.setLocalEnvironmentEnabled")(
       function* (enabled) {
         yield* Effect.annotateCurrentSpan({ enabled });
-
+        if (enabled && isLocalDesktopPreviewVersion(environment.appVersion)) {
+          return yield* new DesktopLocalEnvironmentUnavailableError();
+        }
         return yield* persist((settings) => setLocalEnvironmentEnabled(settings, enabled));
       },
     ),

@@ -22,6 +22,7 @@ import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import { isLocalDesktopPreviewVersion } from "./LocalDesktopPreview.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
@@ -85,15 +86,25 @@ export const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHos
     : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
 );
 
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function createDesktopClerkBridge(
+  tokenDirectory: string,
+  isDevelopment: boolean,
+  isLocalPreview: boolean,
+) {
   return createClerkBridge({
     storage: storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,
-    passkeys: true,
-    renderer: {
-      scheme: ElectronProtocol.getDesktopScheme(isDevelopment),
-      host: ElectronProtocol.DESKTOP_HOST,
-    },
+    passkeys: !isLocalPreview,
+    // Supplying renderer also registers its scheme as an OS login handler. The local
+    // preview keeps token-cache IPC, while Clerk refuses unsupported external OAuth.
+    ...(isLocalPreview
+      ? {}
+      : {
+          renderer: {
+            scheme: ElectronProtocol.getDesktopScheme(isDevelopment),
+            host: ElectronProtocol.DESKTOP_HOST,
+          },
+        }),
   });
 }
 
@@ -104,6 +115,12 @@ export const make = Effect.gen(function* () {
   const shell = yield* ElectronShell.ElectronShell;
   const path = yield* Path.Path;
 
+  if (isLocalDesktopPreviewVersion(environment.appVersion)) {
+    // safeStorage and Clerk may be used before the later application startup phase.
+    yield* electronApp.setName(
+      `${environment.branding.baseName} ${environment.branding.stageLabel}`,
+    );
+  }
   // Must not yield: the bridge registers a scheme Electron rejects once ready.
   const userDataPath = yield* DesktopUserData.resolveUserDataPath(environment);
   yield* electronApp.setPath("userData", userDataPath);
@@ -142,6 +159,7 @@ export const make = Effect.gen(function* () {
         createDesktopClerkBridge(
           path.resolve(environment.stateDir, "clerk"),
           environment.isDevelopment,
+          isLocalDesktopPreviewVersion(environment.appVersion),
         ),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({

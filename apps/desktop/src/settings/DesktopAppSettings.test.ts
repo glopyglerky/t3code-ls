@@ -13,6 +13,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopAppSettings from "./DesktopAppSettings.ts";
 
 const DesktopSettingsPatch = Schema.Struct({
+  localEnvironmentEnabled: Schema.optionalKey(Schema.Boolean),
   linuxPasswordStore: Schema.optionalKey(
     Schema.Literals(["auto", "gnome-libsecret", "kwallet", "kwallet5", "kwallet6"]),
   ),
@@ -97,6 +98,30 @@ function writeSettingsPatch(patch: typeof DesktopSettingsPatch.Type) {
 }
 
 describe("DesktopSettings", () => {
+  it.effect(
+    "keeps the local preview client-only across saved settings and manual enable requests",
+    () =>
+      withSettings(
+        Effect.gen(function* () {
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          assert.isFalse((yield* settings.get).localEnvironmentEnabled);
+          yield* writeSettingsPatch({
+            localEnvironmentEnabled: true,
+            mainWindowMaximized: true,
+            mainWindowBounds: { x: 0, y: 0, width: 900, height: 600 },
+          });
+          const loaded = yield* settings.load;
+          assert.isFalse(loaded.localEnvironmentEnabled);
+          assert.isTrue(loaded.mainWindowMaximized);
+          const error = yield* Effect.flip(settings.setLocalEnvironmentEnabled(true));
+          assert.instanceOf(error, DesktopAppSettings.DesktopLocalEnvironmentUnavailableError);
+          assert.deepEqual(yield* settings.get, loaded);
+          assert.isFalse((yield* settings.setLocalEnvironmentEnabled(false)).changed);
+        }),
+        { appVersion: "0.1.14-local-preview.20261201.5465001" },
+      ),
+  );
+
   it.effect("records one bounds operation span with its input attributes", () =>
     Effect.gen(function* () {
       const spans: Array<Tracer.Span> = [];

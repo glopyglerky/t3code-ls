@@ -91,6 +91,42 @@ const nextPublishedState = (emit: () => void) =>
   });
 
 describe("DesktopUpdates", () => {
+  it.effect("refuses every preview update action even with a configured managed feed", () => {
+    const harness = makeHarness({
+      appVersion: "0.1.14-local-preview.20261201.5465001",
+      policy: {
+        mode: "auto",
+        feedUrl: "https://updates.example.test/feed",
+        allowNightly: true,
+        message: "Managed feed",
+      },
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        const state = yield* DesktopState.DesktopState;
+        yield* updates.configure;
+        assert.equal((yield* updates.getState).status, "disabled");
+        assert.isFalse(yield* Ref.get(state.canInstallUpdates));
+        assert.isTrue(Option.isSome(yield* updates.disabledReason));
+        assert.isFalse((yield* updates.check("manual")).checked);
+        assert.isFalse((yield* updates.download).accepted);
+        assert.isFalse((yield* updates.install).accepted);
+        assert.isFalse((yield* updates.installPrepared("1.2.4")).accepted);
+        assert.instanceOf(
+          yield* Effect.flip(updates.setChannel("nightly")),
+          DesktopUpdates.DesktopUpdateChannelManagedError,
+        );
+        assert.deepEqual(harness.feedUrls(), []);
+        assert.equal(harness.listenerCount(), 0);
+        assert.equal(harness.checkCount(), 0);
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.deepEqual(harness.installSteps, []);
+      }),
+    ).pipe(Effect.provide(harness.layer));
+  });
+
   it.effect("updates Linux .deb installs and leaves other non-AppImage installs off", () =>
     Effect.gen(function* () {
       const linuxState = (packageType: string | undefined) =>

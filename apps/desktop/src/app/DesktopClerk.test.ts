@@ -65,15 +65,19 @@ const layerDesktopClerk = (
   },
   listeners = new Map<string, (...args: unknown[]) => void>(),
   stateDir = clerkStateDir,
+  appVersion = "1.2.3",
 ) => {
   const environment = DesktopEnvironment.DesktopEnvironment.of({
     stateDir,
     isDevelopment,
     appDataDirectory: "/tmp/app-data",
     platform,
+    appVersion,
+    branding: DesktopEnvironment.resolveDesktopAppBranding({ isDevelopment, appVersion }),
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
   const electronApp = {
+    setName: (name: string) => Effect.sync(() => events.push(`setName:${name}`)),
     setPath: (name: string, value: string) =>
       Effect.sync(() => {
         events.push(`setPath:${name}:${value}`);
@@ -121,31 +125,43 @@ describe("DesktopClerk", () => {
   it.each([
     {
       name: "packaged macOS",
+      appVersion: "1.2.3",
       isDevelopment: false,
       platform: "darwin" as const,
       userData: "/tmp/app-data/t3code-v2",
     },
     {
       name: "packaged Linux",
+      appVersion: "1.2.3",
       isDevelopment: false,
       platform: "linux" as const,
       userData: "/tmp/app-data/t3code-v2",
     },
     {
       name: "packaged Windows",
+      appVersion: "1.2.3",
       isDevelopment: false,
       platform: "win32" as const,
       userData: "/tmp/app-data/t3code-v2",
     },
     {
       name: "development",
+      appVersion: "1.2.3",
       isDevelopment: true,
       platform: "win32" as const,
       userData: "/tmp/app-data/t3code-dev",
     },
+    {
+      name: "isolated local preview",
+      appVersion: "0.1.14-local-preview.20261201.5465001",
+      isDevelopment: false,
+      platform: "darwin" as const,
+      userData: "/tmp/app-data/t3code-v2",
+    },
   ])(
     "creates the bridge before startup can yield to the event loop ($name)",
-    ({ isDevelopment, platform, userData }) => {
+    ({ isDevelopment, platform, userData, appVersion }) => {
+      const localPreview = appVersion.includes("-local-preview.");
       const events: string[] = [];
       storageMock.mockReturnValue(storageAdapter);
       createClerkBridgeMock.mockImplementation(() => {
@@ -156,12 +172,22 @@ describe("DesktopClerk", () => {
       Effect.runSync(
         Effect.scoped(
           Layer.build(
-            layerDesktopClerk(isDevelopment, events, platform, DesktopPreReadyFileSystem.layer),
+            layerDesktopClerk(
+              isDevelopment,
+              events,
+              platform,
+              DesktopPreReadyFileSystem.layer,
+              undefined,
+              undefined,
+              clerkStateDir,
+              appVersion,
+            ),
           ),
         ),
       );
 
       assert.deepEqual(events, [
+        ...(localPreview ? ["setName:T3 Code Cellular Preview Dev"] : []),
         `setPath:userData:${userData}`,
         "requestSingleInstanceLock",
         "on:second-instance",
@@ -172,6 +198,12 @@ describe("DesktopClerk", () => {
         [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
       ]);
       assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
+      const options = createClerkBridgeMock.mock.calls[0]?.[0];
+      assert.equal(options.passkeys, !localPreview);
+      assert.deepEqual(
+        options.renderer,
+        localPreview ? undefined : { scheme: isDevelopment ? "t3code-dev" : "t3code", host: "app" },
+      );
     },
   );
 

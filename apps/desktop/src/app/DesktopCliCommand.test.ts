@@ -15,12 +15,19 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const environmentFor = (
   path: Path.Path,
-  input: { home: string; baseDir: string; platform?: NodeJS.Platform; isPackaged?: boolean },
+  input: {
+    home: string;
+    baseDir: string;
+    platform?: NodeJS.Platform;
+    isPackaged?: boolean;
+    appVersion?: string;
+  },
 ) =>
   DesktopEnvironment.DesktopEnvironment.of({
     path,
     platform: input.platform ?? "linux",
     isPackaged: input.isPackaged ?? true,
+    appVersion: input.appVersion ?? "1.2.3",
     homeDirectory: input.home,
     baseDir: input.baseDir,
     stateDir: path.join(input.baseDir, "userdata"),
@@ -35,6 +42,7 @@ const commandIn = (
     baseDir?: string;
     platform?: NodeJS.Platform;
     isPackaged?: boolean;
+    appVersion?: string;
     env?: NodeJS.ProcessEnv;
   },
   spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"],
@@ -94,6 +102,40 @@ const fakePowerShell = (initial: string, inherited: Record<string, string> = {})
 };
 
 it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
+  it.effect(
+    "leaves another T3 installation and shell unchanged from every preview command action",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const installed = yield* commandIn({ home });
+        const old = yield* installed.install;
+        const link = path.join(home, ".local", "bin", "t3");
+        const shellPath = path.join(home, ".zshrc");
+        yield* fs.writeFileString(shellPath, "# keep my PATH\n");
+        const input = {
+          home,
+          baseDir: path.join(home, ".t3-cellular-preview"),
+          appVersion: "0.1.14-local-preview.20261201.5465001",
+        };
+        const preview = yield* commandIn(input);
+        yield* preview.installOnFirstLaunch;
+        for (const action of [preview.install, preview.uninstall, preview.addToPath]) {
+          const error = yield* Effect.flip(action);
+          expect(error).toBeInstanceOf(DesktopCliCommand.DesktopCliCommandError);
+        }
+        const shim = yield* DesktopCliShim.install.pipe(
+          Effect.provideService(DesktopEnvironment.DesktopEnvironment, environmentFor(path, input)),
+        );
+        expect(Option.isNone(shim)).toBe(true);
+        expect((yield* preview.state).supported).toBe(false);
+        expect(yield* fs.readLink(link)).toBe(old.launcherPath);
+        expect(yield* fs.readFileString(shellPath)).toBe("# keep my PATH\n");
+        expect(yield* fs.exists(path.join(input.baseDir, "bin", "t3"))).toBe(false);
+      }),
+  );
+
   it.effect("links the launcher onto PATH and removes only that link", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };

@@ -16,6 +16,13 @@ import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
+import {
+  isLocalDesktopPreviewVersion,
+  LOCAL_PREVIEW_APP_ID,
+  LOCAL_PREVIEW_HOME_NAME,
+  LOCAL_PREVIEW_PRODUCT_NAME,
+  LOCAL_PREVIEW_PROFILE_NAME,
+} from "./LocalDesktopPreview.ts";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
 export interface MakeDesktopEnvironmentInput {
@@ -103,6 +110,13 @@ export function resolveDesktopAppBranding(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
 }): DesktopAppBranding {
+  if (isLocalDesktopPreviewVersion(input.appVersion)) {
+    return {
+      baseName: LOCAL_PREVIEW_PROFILE_NAME,
+      stageLabel: "Dev",
+      displayName: LOCAL_PREVIEW_PRODUCT_NAME,
+    };
+  }
   const stageLabel = resolveDesktopAppStageLabel(input);
   return {
     baseName: APP_BASE_NAME,
@@ -147,9 +161,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const path = yield* Path.Path;
   const config = yield* DesktopConfig.DesktopConfig;
   const homeDirectory = input.homeDirectory;
-  const devServerUrl = config.devServerUrl;
+  const isLocalPreview = isLocalDesktopPreviewVersion(input.appVersion);
+  const devServerUrl = isLocalPreview ? Option.none<URL>() : config.devServerUrl;
   const isDevelopment = Option.isSome(devServerUrl);
-  const appDataDirectory =
+  const systemAppDataDirectory =
     input.platform === "win32"
       ? Option.getOrElse(config.appDataDirectory, () =>
           path.join(homeDirectory, "AppData", "Roaming"),
@@ -157,10 +172,17 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
+  const appDataDirectory = isLocalPreview
+    ? path.join(systemAppDataDirectory, LOCAL_PREVIEW_PROFILE_NAME)
+    : systemAppDataDirectory;
+  // A launch inherited from the managed CLI must not inherit its database or saved credentials.
+  const t3Home = isLocalPreview
+    ? Option.some(path.join(homeDirectory, LOCAL_PREVIEW_HOME_NAME))
+    : config.t3Home;
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home,
   });
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
@@ -177,7 +199,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     baseDir,
     isDevelopment,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home,
   });
   const linuxApplicationsDir = path.join(
     Option.getOrElse(config.xdgDataHome, () => path.join(homeDirectory, ".local", "share")),
@@ -218,9 +240,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
       ? path.join(resourcesPath, "app-update.yml")
       : path.join(input.appPath, "dev-app-update.yml"),
     devServerUrl,
-    devRemoteT3ServerEntryPath: config.devRemoteT3ServerEntryPath,
+    devRemoteT3ServerEntryPath: isLocalPreview ? Option.none() : config.devRemoteT3ServerEntryPath,
     configuredBackendPort: config.configuredBackendPort,
-    commitHashOverride: config.commitHashOverride,
+    commitHashOverride: isLocalPreview ? Option.none() : config.commitHashOverride,
     otlpTracesUrl: config.otlpTracesUrl,
     otlpMetricsUrl: config.otlpMetricsUrl,
     otlpLogsUrl: config.otlpLogsUrl,
@@ -229,12 +251,14 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpProtocol: config.otlpProtocol,
     branding,
     displayName,
-    appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
-    ),
+    appUserModelId: isLocalPreview
+      ? LOCAL_PREVIEW_APP_ID
+      : Option.getOrElse(config.appUserModelIdOverride, () =>
+          isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+        ),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,
-    desktopLauncherPath: config.desktopLauncherPath,
+    desktopLauncherPath: isLocalPreview ? Option.none() : config.desktopLauncherPath,
     appImagePath: config.appImagePath,
     defaultDesktopSettings: DesktopAppSettings.resolveDefaultDesktopSettings(input.appVersion),
     runtimeInfo: resolveDesktopRuntimeInfo({
