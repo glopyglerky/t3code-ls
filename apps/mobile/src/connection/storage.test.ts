@@ -1,5 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
+import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
+} from "@t3tools/client-runtime/connection";
+import {
+  EMPTY_CONNECTION_CATALOG_DOCUMENT,
+  registerConnectionInCatalog,
+} from "@t3tools/client-runtime/platform";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
@@ -10,6 +23,18 @@ vi.mock("expo-secure-store", () => ({
   deleteItemAsync: vi.fn(),
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
+}));
+
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => null,
+}));
+
+const gateway = vi.hoisted(() => ({
+  configure: vi.fn(async (): Promise<void> => undefined),
+}));
+
+vi.mock("./iroh-gateway-platform", () => ({
+  configureIrohGateways: gateway.configure,
 }));
 
 import { CONNECTION_CATALOG_KEY, LEGACY_CONNECTIONS_KEY, make } from "./catalog-store";
@@ -34,6 +59,66 @@ function makeStorage(initial: Readonly<Record<string, string>>) {
 }
 
 describe("mobile connection catalog storage", () => {
+  it.effect("loads and updates saved routes while gateway discovery is pending", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("slow-gateway-environment");
+      const connectionId = "slow-gateway-connection";
+      const saved = registerConnectionInCatalog(
+        EMPTY_CONNECTION_CATALOG_DOCUMENT,
+        new BearerConnectionRegistration({
+          target: new BearerConnectionTarget({
+            environmentId,
+            connectionId,
+            label: "Slow gateway",
+          }),
+          profile: new BearerConnectionProfile({
+            environmentId,
+            connectionId,
+            label: "Slow gateway",
+            httpBaseUrl: "http://127.0.0.1:1",
+            wsBaseUrl: "ws://127.0.0.1:1",
+            iroh: {
+              endpointId: "ab".repeat(32),
+              addresses: [],
+              relay: "https://relay.example.test",
+            },
+          }),
+          credential: new BearerConnectionCredential({ token: "saved-token" }),
+        }),
+      );
+      const memory = makeStorage({ [CONNECTION_CATALOG_KEY]: JSON.stringify(saved) });
+      const pending = Promise.withResolvers<void>();
+      gateway.configure.mockClear();
+      gateway.configure.mockReturnValueOnce(pending.promise);
+      yield* Effect.addFinalizer(() => Effect.sync(() => pending.resolve()));
+      const catalog = yield* make().pipe(
+        Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
+      );
+      const access = yield* Effect.gen(function* () {
+        const initial = yield* catalog.read;
+        yield* catalog.update((document) => ({
+          ...document,
+          disabledEnvironmentIds: [environmentId],
+        }));
+        return { initial, updated: yield* catalog.read };
+      }).pipe(Effect.timeout("1 second"), Effect.exit, Effect.forkScoped);
+
+      yield* TestClock.adjust("1 second");
+
+      expect(gateway.configure).toHaveBeenCalledWith(saved);
+      expect(yield* Fiber.join(access)).toMatchObject({
+        _tag: "Success",
+        value: {
+          initial: saved,
+          updated: { ...saved, disabledEnvironmentIds: [environmentId] },
+        },
+      });
+      expect(JSON.parse(memory.values.get(CONNECTION_CATALOG_KEY) ?? "null")).toMatchObject({
+        disabledEnvironmentIds: [environmentId],
+      });
+    }),
+  );
+
   it.effect("recovers from a corrupt current catalog", () =>
     Effect.gen(function* () {
       const memory = makeStorage({
