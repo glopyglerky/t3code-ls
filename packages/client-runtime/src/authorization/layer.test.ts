@@ -615,10 +615,11 @@ describe("RemoteEnvironmentAuthorization", () => {
   it.effect("opens and preflights Iroh routes after slow relay handshakes", () =>
     Effect.gen(function* () {
       for (const scenario of [
-        { operation: "connect", authorization: "bearer" },
-        { operation: "connect", authorization: "dpop" },
-        { operation: "connect", authorization: "t3-connect" },
-        { operation: "preflight", authorization: "bearer" },
+        { operation: "connect", authorization: "bearer", gateway: false },
+        { operation: "connect", authorization: "dpop", gateway: false },
+        { operation: "connect", authorization: "t3-connect", gateway: false },
+        { operation: "preflight", authorization: "bearer", gateway: false },
+        { operation: "connect", authorization: "bearer", gateway: true },
       ] as const) {
         const credential =
           scenario.authorization === "bearer"
@@ -627,6 +628,8 @@ describe("RemoteEnvironmentAuthorization", () => {
                 accessToken: "saved-dpop",
                 expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
               });
+        const ticketStarted = Promise.withResolvers<void>();
+        const ticketRelease = Promise.withResolvers<Response>();
         const started = Promise.withResolvers<void>();
         const release = Promise.withResolvers<Response>();
         const closed = yield* Ref.make(0);
@@ -646,7 +649,10 @@ describe("RemoteEnvironmentAuthorization", () => {
               started.resolve();
               return release.promise;
             },
-            websocketTicket("iroh-ticket"),
+            () => {
+              ticketStarted.resolve();
+              return ticketRelease.promise;
+            },
           ],
           credentials: [[target.connectionId, credential]],
           ...(scenario.authorization === "t3-connect" ? { initialToken: persistedToken() } : {}),
@@ -661,8 +667,12 @@ describe("RemoteEnvironmentAuthorization", () => {
           Layer.succeed(ClientCapabilities.IrohTransport, {
             available: true,
             open: () =>
-              Effect.acquireRelease(Effect.succeed(endpoint), () =>
-                Ref.update(closed, (count) => count + 1),
+              Effect.acquireRelease(
+                Effect.succeed({
+                  ...endpoint,
+                  ...(scenario.gateway ? { viaGateway: true as const } : {}),
+                }),
+                () => Ref.update(closed, (count) => count + 1),
               ),
           }),
           Layer.mock(RpcSession.RpcSessionFactory)({
@@ -704,7 +714,7 @@ describe("RemoteEnvironmentAuthorization", () => {
               Fiber.join(connecting).pipe(Effect.as("completed")),
             ),
           ).toBe("requested");
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("12 seconds");
           expect(connecting.pollUnsafe()).toBeUndefined();
           release.resolve(
             Response.json({
@@ -712,11 +722,21 @@ describe("RemoteEnvironmentAuthorization", () => {
               orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
             }),
           );
+          expect(
+            yield* Effect.raceFirst(
+              Effect.promise(() => ticketStarted.promise).pipe(Effect.as("requested")),
+              Fiber.join(connecting).pipe(Effect.as("completed")),
+            ),
+          ).toBe("requested");
+          yield* TestClock.adjust("12 seconds");
+          expect(connecting.pollUnsafe()).toBeUndefined();
+          ticketRelease.resolve(websocketTicket("iroh-ticket"));
           if (scenario.operation === "connect") {
             const prepared = yield* Queue.take(opened);
             expect(prepared).toMatchObject({
               environmentId: ENVIRONMENT_ID,
               httpBaseUrl: endpoint.httpBaseUrl,
+              transport: "iroh",
               socketUrl: expect.stringContaining("wsTicket=iroh-ticket"),
             });
           } else {

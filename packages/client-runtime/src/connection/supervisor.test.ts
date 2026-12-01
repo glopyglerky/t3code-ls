@@ -131,6 +131,18 @@ const LAN_ENTRY: ConnectionCatalogEntry = {
   enabled: true,
 };
 
+const IROH_ENTRY: ConnectionCatalogEntry = {
+  ...LAN_ENTRY,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      ...Option.getOrThrow(LAN_ROUTE.profile),
+      httpBaseUrl: "http://127.0.0.1:1",
+      wsBaseUrl: "ws://127.0.0.1:1",
+      iroh: { endpointId: "ab".repeat(32), addresses: [], relay: "https://relay.example.test" },
+    }),
+  ),
+};
+
 const PROBE_CAPABLE_CONFIG = {
   environment: { capabilities: { connectionProbe: true } },
 } as ServerConfig;
@@ -535,6 +547,45 @@ describe("EnvironmentSupervisor", () => {
         },
       });
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect.each([
+    { label: "JavaScript backoff", nativeDelay: undefined },
+    { label: "native backoff", nativeDelay: () => 300_000 },
+  ])(
+    "retries recovered Iroh cellular within five seconds without a network event: $label",
+    ({ nativeDelay }) =>
+      Effect.gen(function* () {
+        let recovered = false;
+        const harness = yield* makeHarness({
+          prepare: (_attempt, target) =>
+            recovered ? Effect.succeed(preparedFor(target)) : Effect.fail(transient()),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(IROH_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(
+          Effect.provideService(ClientCapabilities.ConnectionRetryDelay, nativeDelay),
+          Effect.provide(harness.dependencies),
+        );
+
+        for (let attempt = 1; attempt <= 8; attempt++) {
+          const waiting = yield* awaitState(
+            supervisor.state,
+            (state) => state.phase === "backoff" && state.attempt === attempt,
+          );
+          yield* TestClock.adjust((waiting.retryAt ?? 0) - (yield* Clock.currentTimeMillis));
+        }
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "backoff" && state.attempt === 9,
+        );
+
+        // Radio congestion can clear while the OS still reports the same online path.
+        recovered = true;
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+        expect(yield* Ref.get(harness.prepareCount)).toBe(10);
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("checks back on a pending approval every few seconds instead of backing off", () =>
@@ -1681,31 +1732,55 @@ describe("EnvironmentSupervisor", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect.each(["application-active-probe", "network-changed"] as const)(
-    "gives a live remote socket 15 seconds to answer a %s probe",
-    (wakeup) =>
-      Effect.gen(function* () {
-        // A slow path delays the fresh request as much as the probe.
-        const harness = yield* makeSilentSocketHarness({
-          probe: (attempt) => (attempt === 1 ? Effect.sleep("4 seconds") : Effect.void),
-          checkHost: () => "silent",
-        });
-        const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
-          initiallyDesired: true,
-        }).pipe(Effect.provide(harness.dependencies));
+  it.effect.each(
+    [RELAY_ENTRY, IROH_ENTRY].flatMap((entry) =>
+      (["application-active-probe", "network-changed", "application-active-long"] as const).map(
+        (wakeup) => ({ entry, wakeup }),
+      ),
+    ),
+  )("keeps a live remote socket through a delayed $wakeup probe", ({ entry, wakeup }) =>
+    Effect.gen(function* () {
+      // A slow path delays the fresh request as much as the probe.
+      const harness = yield* makeSilentSocketHarness({
+        probe: (attempt) => (attempt === 1 ? Effect.sleep("4 seconds") : Effect.void),
+        checkHost: () => (entry === IROH_ENTRY ? "answered" : "silent"),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(entry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
 
-        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
-        yield* harness.wake(wakeup);
-        yield* TestClock.adjust("20 seconds");
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      yield* harness.wake(wakeup);
+      yield* TestClock.adjust("20 seconds");
 
-        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
-        expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
-      }).pipe(Effect.provide(TestClock.layer())),
+      expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+      expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("finishes Iroh setup when relay and authorization take more than 15 seconds", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        prepare: (_attempt, target) =>
+          Effect.sleep("25 seconds").pipe(Effect.as(preparedFor(target))),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(IROH_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(supervisor.state, (state) => state.phase === "connecting");
+      yield* TestClock.adjust("25 seconds");
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
+      });
+      expect(yield* Ref.get(harness.prepareCount)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("replaces an unanswered long resume probe even while the network reports offline", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
         probe: (attempt) => (attempt === 1 ? Effect.never : Effect.void),
       });
       const supervisor = yield* EnvironmentSupervisor.make(LAN_ENTRY, {

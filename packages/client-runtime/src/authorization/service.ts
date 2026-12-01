@@ -33,6 +33,7 @@ import {
 } from "../connection/model.ts";
 import { isNearbyAddress } from "../connection/routes.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
+import { IROH_REQUEST_TIMEOUT_MS } from "../connection/timeouts.ts";
 import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
@@ -234,11 +235,11 @@ export const make = Effect.gen(function* () {
               input.httpBaseUrl,
               input.connectionMethod,
               // SSH and Iroh forwards listen on loopback but reach remote hosts.
-              input.connectionMethod === "direct" &&
-                input.transport !== "iroh" &&
-                isNearbyAddress(input.httpBaseUrl)
-                ? NEARBY_DESCRIPTOR_TIMEOUT_MS
-                : undefined,
+              input.transport === "iroh"
+                ? IROH_REQUEST_TIMEOUT_MS
+                : input.connectionMethod === "direct" && isNearbyAddress(input.httpBaseUrl)
+                  ? NEARBY_DESCRIPTOR_TIMEOUT_MS
+                  : undefined,
             ).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
       if (descriptor.environmentId !== input.expectedEnvironmentId) {
         return yield* environmentMismatchError({
@@ -268,6 +269,7 @@ export const make = Effect.gen(function* () {
         bearerToken: input.bearerToken,
         clientMetadata: presentation.metadata,
         connectionMethod: input.connectionMethod,
+        ...(input.transport === "iroh" ? { timeoutMs: IROH_REQUEST_TIMEOUT_MS } : {}),
       }).pipe(
         Effect.mapError(mapRemoteEnvironmentError),
         Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -649,6 +651,7 @@ export const make = Effect.gen(function* () {
               ),
           clientMetadata: presentation.metadata,
           connectionMethod: "direct",
+          ...(input.transport === "iroh" ? { timeoutMs: IROH_REQUEST_TIMEOUT_MS } : {}),
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
       let credential = yield* directDpopToken(connection);
       let socket = yield* openSocket(credential);
@@ -709,7 +712,11 @@ export const make = Effect.gen(function* () {
     // A cached token comes without a descriptor. That read needs no ticket, so
     // it runs beside the ticket request, and a failed ticket abandons it.
     const openSocket = Effect.fnUntraced(function* (issued: IssuedDpopToken, timeoutMs?: number) {
-      const socket = createDpopSocketUrl(issued.token, timeoutMs, endpoint).pipe(Effect.result);
+      const socket = createDpopSocketUrl(
+        issued.token,
+        input.transport === "iroh" ? IROH_REQUEST_TIMEOUT_MS : timeoutMs,
+        endpoint,
+      ).pipe(Effect.result);
       const known = directDescriptor ?? issued.descriptor;
       if (known !== undefined) {
         return Result.map(yield* socket, (socketUrl) => authorized(issued.token, socketUrl, known));

@@ -375,6 +375,48 @@ describe("RpcSessionFactory", () => {
     }),
   );
 
+  it.effect.each(["opening", "established"] as const)(
+    "keeps an Iroh session through a 20-second %s interruption",
+    (phase) =>
+      Effect.gen(function* () {
+        const { factory, sockets } = yield* makeFactory({ pingInterval: "1 second" });
+        const connection = { ...PREPARED, transport: "iroh" as const };
+        const session = yield* factory.connect(connection);
+        const ready = yield* Effect.forkChild(session.ready);
+        const socket = yield* awaitSocket(sockets);
+        if (phase === "established") {
+          socket.open();
+          yield* completeInitialConfig(socket);
+          yield* Fiber.join(ready);
+        }
+        yield* TestClock.adjust("20 seconds");
+        expect(socket.readyState).toBe(
+          phase === "opening" ? TestWebSocket.CONNECTING : TestWebSocket.OPEN,
+        );
+        if (phase === "opening") {
+          socket.open();
+          yield* completeInitialConfig(socket);
+          yield* Fiber.join(ready);
+        } else {
+          socket.serverMessage(encodeJson({ _tag: "Pong" }));
+        }
+        const probe = yield* Effect.forkChild(session.probe);
+        const request = yield* awaitRequest(socket, 1);
+        socket.serverMessage(
+          encodeJson({
+            _tag: "Exit",
+            requestId: request.id,
+            exit: { _tag: "Success", value: {} },
+          }),
+        );
+        yield* Fiber.join(probe);
+        expect(sockets).toHaveLength(1);
+        const closed = yield* session.closed.pipe(Effect.exit, Effect.forkChild);
+        yield* TestClock.adjust("50 seconds");
+        expect(closed.pollUnsafe()).toBeDefined();
+      }),
+  );
+
   it.effect("owns one scoped websocket attempt and exposes readiness and closure", () =>
     Effect.gen(function* () {
       const { factory, sockets } = yield* makeFactory();

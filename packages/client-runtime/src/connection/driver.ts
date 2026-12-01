@@ -36,6 +36,7 @@ import {
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
+import { IROH_REQUEST_TIMEOUT_MS } from "./timeouts.ts";
 
 export type ConnectionDriverProgress =
   | {
@@ -205,10 +206,15 @@ export const make = Effect.gen(function* () {
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
-  const checkDescriptor = (httpBaseUrl: string, environmentId: string, keepsItsHost: boolean) =>
+  const checkDescriptor = (
+    httpBaseUrl: string,
+    environmentId: string,
+    keepsItsHost: boolean,
+    timeoutMs = ROUTE_CHECK_TIMEOUT_MS,
+  ) =>
     fetchRemoteEnvironmentDescriptor({
       httpBaseUrl,
-      timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      timeoutMs,
     }).pipe(
       Effect.option,
       // The connect this check leads to skips its own read. Every answer, even a
@@ -265,7 +271,12 @@ export const make = Effect.gen(function* () {
     );
     const gatewayUsable =
       opened.viaGateway === true
-        ? (yield* checkDescriptor(opened.httpBaseUrl, expectedEnvironmentId, true)) === "answered"
+        ? (yield* checkDescriptor(
+            opened.httpBaseUrl,
+            expectedEnvironmentId,
+            true,
+            IROH_REQUEST_TIMEOUT_MS,
+          )) === "answered"
         : true;
     let endpoint = opened;
     if (!gatewayUsable) {

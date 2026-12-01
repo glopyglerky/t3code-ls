@@ -353,6 +353,7 @@ export const make = Effect.gen(function* () {
     }
     return {
       ...prepared,
+      ...options,
       descriptor,
       socketUrl: appendOrchestrationProtocol(prepared.socketUrl),
     };

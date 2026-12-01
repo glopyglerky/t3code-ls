@@ -45,8 +45,12 @@ import {
   type ReportedEndpoint,
 } from "./routes.ts";
 
+import { IROH_REQUEST_TIMEOUT_MS, IROH_SETUP_TIMEOUT_MS } from "./timeouts.ts";
+
 const RETRY_BASE_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 300_000;
+// Congestion can clear without an OS path change, so keep trying saved Iroh routes.
+const IROH_RETRY_MAX_DELAY_MS = 5_000;
 const SESSION_LOSS_RETRY_DELAY_MS = 250;
 // Someone is approving this device on the host; check back soon rather than climbing the ladder.
 const APPROVAL_PENDING_RETRY_DELAY_MS = 4_000;
@@ -75,6 +79,8 @@ const UNANSWERED_REQUEST_CHECK_EVERY = "1 second";
 // before QUICK_CONNECTION_PROBE_TIMEOUT so a resume replaces a silent socket
 // instead of timing out.
 const REMOTE_SILENT_SOCKET_AFTER = "2500 millis";
+// A fresh QUIC stream can answer while an existing stream is retransmitting.
+const IROH_SILENT_SOCKET_AFTER = "10 seconds";
 const BACKOFF_RESET_AFTER_MS = 30_000;
 const BETTER_ROUTE_CHECK_INTERVAL_MS = 60_000;
 // Each check of a dead route can wait out the full probe timeout, so a route
@@ -311,11 +317,22 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
   const nativeRetryDelay = yield* ConnectionRetryDelay;
-  const delayForRetry = (failureCount: number, random: number, firstLoss = false) =>
-    nativeRetryDelay?.(failureCount, random, firstLoss) ??
-    (firstLoss
-      ? Math.round(SESSION_LOSS_RETRY_DELAY_MS * (0.5 + random / 2))
-      : retryDelayMs(failureCount, random));
+  const delayForRetry = (
+    failureCount: number,
+    random: number,
+    firstLoss = false,
+    maxDelayMs?: number,
+  ) => {
+    const delay =
+      nativeRetryDelay?.(failureCount, random, firstLoss) ??
+      (firstLoss
+        ? Math.round(SESSION_LOSS_RETRY_DELAY_MS * (0.5 + random / 2))
+        : retryDelayMs(failureCount, random));
+    // Apply the route limit after the native hook as well, preserving jitter.
+    return maxDelayMs === undefined
+      ? delay
+      : Math.min(delay, Math.round(maxDelayMs * (0.5 + random / 2)));
+  };
   // The primary environment served this client or runs beside it on loopback,
   // so the device reporting offline (often wrongly) never parks it. The report
   // still probes its live session, like any other network change.
@@ -737,20 +754,23 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     next: ConnectedLeaseSignal,
     routeKind: ConnectionRouteKind | undefined,
   ): Duration.Input | undefined => {
+    const remoteTimeout = routeKind === "iroh" ? IROH_REQUEST_TIMEOUT_MS : CONNECTION_PROBE_TIMEOUT;
     switch (next._tag) {
       case "RetryRequested":
         return QUICK_CONNECTION_PROBE_TIMEOUT;
       case "NetworkChanged":
-        return next.network === "offline" ? QUICK_CONNECTION_PROBE_TIMEOUT : undefined;
+        return next.network === "offline"
+          ? answersQuickly(routeKind)
+            ? QUICK_CONNECTION_PROBE_TIMEOUT
+            : remoteTimeout
+          : undefined;
       case "Wakeup":
         if (next.reason === "application-active") {
-          return CONNECTION_PROBE_TIMEOUT;
+          return remoteTimeout;
         }
-        // After a long suspension the data on screen is stale, so a slow
-        // answer reconnects as quickly as a missing one, even on a remote
-        // route where a reconnect takes longer than the wait it replaces.
+        // Remote radios and relays may still be recovering after foregrounding.
         if (next.reason === "application-active-long") {
-          return LONG_RESUME_PROBE_TIMEOUT;
+          return answersQuickly(routeKind) ? LONG_RESUME_PROBE_TIMEOUT : remoteTimeout;
         }
         if (next.reason !== "application-active-probe" && next.reason !== "network-changed") {
           return undefined;
@@ -758,11 +778,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         // Only loopback and LAN answer within 3 seconds reliably. A tailnet
         // over DERP, a VPN, or the relay can spike past it on a live socket;
         // a dead one is still caught early by the silent socket check.
-        return answersQuickly(routeKind)
-          ? QUICK_CONNECTION_PROBE_TIMEOUT
-          : CONNECTION_PROBE_TIMEOUT;
+        return answersQuickly(routeKind) ? QUICK_CONNECTION_PROBE_TIMEOUT : remoteTimeout;
       case "RequestUnanswered":
-        return CONNECTION_PROBE_TIMEOUT;
+        return remoteTimeout;
       case "ConnectRequested":
       case "DisconnectRequested":
       case "BetterRouteAvailable":
@@ -807,9 +825,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       while ((yield* driver.checkHost(lease.prepared)) !== "answered") {
         yield* Effect.sleep(SILENT_SOCKET_RECHECK_EVERY);
       }
-      if (!answersQuickly(routeKind) && !longResume) {
+      if (!answersQuickly(routeKind) && (!longResume || routeKind === "iroh")) {
         const silentFor = (yield* Clock.monotonicTimeNanos) - startedAt;
-        const remaining = Duration.toNanosUnsafe(REMOTE_SILENT_SOCKET_AFTER) - silentFor;
+        const grace = routeKind === "iroh" ? IROH_SILENT_SOCKET_AFTER : REMOTE_SILENT_SOCKET_AFTER;
+        const remaining = Duration.toNanosUnsafe(grace) - silentFor;
         if (remaining > 0n) yield* Effect.sleep(Duration.nanos(remaining));
       }
       return (yield* socketSilent) ? ("silent" as const) : ("alive" as const);
@@ -1025,7 +1044,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // a route that fails late does not eat the next route's time.
       Effect.gen(function* () {
         const routes = connectionRoutes(yield* Ref.get(currentEntry));
-        const setup = Duration.toNanosUnsafe(Duration.times(establishmentTimeout, routes.length));
+        const setup = routes.reduce(
+          (budget, route) =>
+            budget +
+            Duration.toNanosUnsafe(
+              connectionRouteKind(route) === "iroh"
+                ? Duration.millis(IROH_SETUP_TIMEOUT_MS)
+                : establishmentTimeout,
+            ),
+          0n,
+        );
         // The desktop bounds SSH preparation, which may download a server
         // release, so for SSH-only entries the clock stops while preparing.
         const pausesWhilePreparing = routes.every((route) => connectionRouteKind(route) === "ssh");
@@ -1332,6 +1360,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const awaitingApproval =
         error.reason === "approval-pending" && approvalWaits <= APPROVAL_PENDING_FAST_RETRIES;
       if (!awaitingApproval) backoffFailures += 1;
+      const irohTransportFailure =
+        error.reason === "transport" &&
+        connectionRoutes(yield* Ref.get(currentEntry)).some(
+          (route) => connectionRouteKind(route) === "iroh",
+        );
       const delayMs = awaitingApproval
         ? APPROVAL_PENDING_RETRY_DELAY_MS
         : firstLoss
@@ -1341,7 +1374,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
                 APPROVAL_PENDING_RETRY_DELAY_MS,
                 delayForRetry(backoffFailures - 1, yield* Random.next),
               )
-            : delayForRetry(backoffFailures - 1, yield* Random.next);
+            : delayForRetry(
+                backoffFailures - 1,
+                yield* Random.next,
+                false,
+                irohTransportFailure ? IROH_RETRY_MAX_DELAY_MS : undefined,
+              );
       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({
         previousAttempt,
         failureCount,
