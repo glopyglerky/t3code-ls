@@ -186,7 +186,7 @@ const make = Effect.gen(function* () {
       return sessionId;
     },
     // Only the handshake is bounded: a forwarded tool call may wait for minutes.
-    (effect, { url }) => Effect.timeout(effect, PeerLinks.probeTimeout(url)),
+    Effect.timeout(PeerLinks.PROBE_TIMEOUT),
   );
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(

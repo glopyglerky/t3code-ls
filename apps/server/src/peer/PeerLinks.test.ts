@@ -966,3 +966,89 @@ it("reads Node's TLS verification code from anywhere in a cause chain", () => {
   expect(PeerLinks.certificateErrorCode({ cause: { code: "ECONNREFUSED" } })).toBeUndefined();
   expect(PeerLinks.certificateErrorCode(new Error("timed out"))).toBeUndefined();
 });
+
+it.effect("cellular peer descriptor survives a twenty-second forwarded pause", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const hold = yield* Ref.make(false);
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const delayDescriptor = HttpRouter.middleware(
+        (httpEffect) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            if (request.url.startsWith("/.well-known/t3/environment") && (yield* Ref.get(hold))) {
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            }
+            return yield* httpEffect;
+          }),
+        { global: true },
+      );
+      const b = yield* servePeer(
+        box,
+        Layer.merge(
+          McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
+          delayDescriptor,
+        ),
+      );
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      yield* Ref.set(b.probes, 0);
+      yield* Ref.set(hold, true);
+
+      const resolving = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* Deferred.succeed(release, undefined);
+      expect((yield* Fiber.join(resolving)).url).toBe(b.url);
+      expect(yield* Ref.get(b.probes)).toBe(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("cellular peer MCP handshake survives a pause and reuses its authenticated session", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const hold = yield* Ref.make(true);
+      const posts = yield* Ref.make(0);
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const delayHandshake = HttpRouter.middleware(
+        (httpEffect) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            if (request.url === "/mcp" && request.method === "POST") {
+              yield* Ref.update(posts, (count) => count + 1);
+              if (yield* Ref.getAndSet(hold, false)) {
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(release);
+              }
+            }
+            return yield* httpEffect;
+          }),
+        { global: true },
+      );
+      const b = yield* servePeer(
+        box,
+        Layer.merge(McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers), delayHandshake),
+      );
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+
+      const calling = yield* probe(a).pipe(Effect.forkScoped);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* Deferred.succeed(release, undefined);
+      expect((yield* Fiber.join(calling)).modes).toBe("auto/default");
+      expect(yield* Ref.get(posts)).toBe(3);
+      expect((yield* probe(a)).modes).toBe("auto/default");
+      expect(yield* Ref.get(posts)).toBe(4);
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

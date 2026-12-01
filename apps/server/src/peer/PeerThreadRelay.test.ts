@@ -315,7 +315,7 @@ it.effect("gives up on an answer whose body never arrives", () =>
         .item({ ...input, itemId: boxItem })
         .pipe(Effect.flip, Effect.forkScoped);
       expect(yield* Queue.take(a.answered)).toBe(200);
-      yield* TestClock.adjust(Duration.seconds(10));
+      yield* TestClock.adjust(Duration.seconds(45));
       expect(yield* Fiber.join(item)).toMatchObject({ reason: "unreachable", label: "Box" });
 
       // A refusal is known by its status, so its body is not waited for either.
@@ -323,7 +323,7 @@ it.effect("gives up on an answer whose body never arrives", () =>
         .historyPage({ ...input, cursor: "cursor-1" })
         .pipe(Effect.flip, Effect.forkScoped);
       expect(yield* Queue.take(a.answered)).toBe(403);
-      yield* TestClock.adjust(Duration.seconds(10));
+      yield* TestClock.adjust(Duration.seconds(45));
       expect(yield* Fiber.join(page)).toMatchObject({ reason: "rejected", label: "Box" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

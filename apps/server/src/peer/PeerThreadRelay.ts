@@ -173,7 +173,7 @@ const make = Effect.gen(function* () {
     if (resolved.capabilities.linkThreadStream !== true) {
       return yield* fromStatus(404, undefined, label);
     }
-    const timeout = PeerLinks.probeTimeout(resolved.url);
+    const timeout = PeerLinks.PROBE_TIMEOUT;
     const query = new URLSearchParams({ thread: input.threadId, ...params });
     const response = yield* HttpClient.withScope(httpClient)
       .execute(

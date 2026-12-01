@@ -48,13 +48,9 @@ const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
 
 /** The redirect registered for a link. Nothing ever listens there: the code comes back in the response. */
 const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
-/**
- * How long a peer's descriptor or MCP handshake may take before a route counts
- * as unreachable. A tailnet or relayed route to a machine that is waking up takes longer.
- */
-export const probeTimeout = (origin: string) =>
-  isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
-/** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
+/** A loopback peer address may forward over cellular, a relay, or SSH to another machine. */
+export const PROBE_TIMEOUT = Duration.seconds(45);
+/** How long a listing waits on a link's addresses; a real call still gives a waking peer `PROBE_TIMEOUT`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
@@ -275,7 +271,7 @@ const make = Effect.gen(function* () {
 
   /** The environment answering at `origin`, or why nothing there answers as T3 Code. */
   const probe = (origin: string) => {
-    const timeout = probeTimeout(origin);
+    const timeout = PROBE_TIMEOUT;
     return clientFor(origin).pipe(
       Effect.flatMap((client) => client.metadata.descriptor()),
       // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
@@ -682,7 +678,7 @@ const make = Effect.gen(function* () {
             Effect.flatMap((client) =>
               client.mcpOAuth
                 .revoke({ payload: { token: Redacted.make(token) } })
-                .pipe(Effect.timeout(probeTimeout(url))),
+                .pipe(Effect.timeout(PROBE_TIMEOUT)),
             ),
           ),
         ),
