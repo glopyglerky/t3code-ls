@@ -71,7 +71,7 @@ impl Default for Limits {
             connections: 16,
             streams_per_connection: 32,
             total_streams: 128,
-            connect_timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(30),
             io_timeout: Duration::from_secs(600),
         }
     }

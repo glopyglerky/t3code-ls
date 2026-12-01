@@ -2953,6 +2953,7 @@ dependencies = [
 name = "t3-iroh-apple"
 version = "0.1.0"
 dependencies = [
+ "iroh",
  "t3-code-ls-core",
  "t3-code-ls-transport",
  "thiserror 2.0.21",

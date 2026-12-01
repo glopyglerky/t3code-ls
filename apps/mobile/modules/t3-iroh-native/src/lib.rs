@@ -190,11 +190,8 @@ impl IrohGateway {
         let (network, remote) = peer_route(remote, addresses, relay)?;
         runtime()?
             .spawn(async move {
-                let limits = Limits {
-                    connect_timeout: Duration::from_secs(3),
-                    ..Limits::default()
-                };
-                let (client, listed) = tokio::time::timeout(Duration::from_secs(4), async {
+                let limits = Limits::default();
+                let (client, listed) = tokio::time::timeout(Duration::from_secs(60), async {
                     let client = GatewayClient::bind(key, network, remote, limits).await?;
                     let listed = as_listed(client.targets().await?.targets);
                     Ok::<_, t3_code_ls_transport::BridgeError>((client, listed))
@@ -219,7 +216,7 @@ impl IrohGateway {
         let client = self.client.clone();
         runtime()?
             .spawn(async move {
-                tokio::time::timeout(Duration::from_secs(4), client.targets())
+                tokio::time::timeout(Duration::from_secs(45), client.targets())
                     .await
                     .map_err(|_| TunnelError::Transport)?
                     .map(|targets| as_listed(targets.targets))
@@ -419,6 +416,232 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 host.shutdown().await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    async fn delay_first_datagram(
+        remote: SocketAddr,
+        delay: Duration,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let proxy = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = proxy.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let mut packet = [0; 65536];
+            let (length, phone) = proxy.recv_from(&mut packet).await.unwrap();
+            // Deliberate packet hold exercises the real cold handshake deadline.
+            tokio::time::sleep(delay).await;
+            proxy.send_to(&packet[..length], remote).await.unwrap();
+            loop {
+                let (length, source) = proxy.recv_from(&mut packet).await.unwrap();
+                let destination = if source == remote { phone } else { remote };
+                proxy.send_to(&packet[..length], destination).await.unwrap();
+            }
+        });
+        (address, task)
+    }
+
+    #[test]
+    fn a_slow_cold_gateway_keeps_the_initial_target_list() {
+        use t3_code_ls_transport::{Admission, GatewayAdmission, Host, HostConfig};
+        use tokio::{net::TcpListener, time::timeout};
+
+        runtime().unwrap().block_on(async {
+            timeout(Duration::from_secs(20), async {
+                let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+                let backend = TcpListener::bind(loopback).await.unwrap();
+                let key = SecretKey::generate();
+                let admission = Admission::new();
+                admission.grant(key.public());
+                let target = GatewayTarget::new(key.public(), "slow-cellular".into()).unwrap();
+                let routes = GatewayAdmission::default();
+                routes
+                    .replace(
+                        [(target.clone(), backend.local_addr().unwrap())],
+                        [(key.public(), vec![target])],
+                    )
+                    .unwrap();
+                let host = Host::bind(
+                    SecretKey::generate(),
+                    Network::Loopback,
+                    HostConfig::new(backend.local_addr().unwrap(), admission).with_gateway(routes),
+                )
+                .await
+                .unwrap();
+                let host_address = *host.addr().ip_addrs().next().unwrap();
+                let (proxy_address, proxy_task) =
+                    delay_first_datagram(host_address, Duration::from_secs(5)).await;
+                let connected = IrohGateway::connect(
+                    key.to_bytes().to_vec(),
+                    host.id().to_string(),
+                    vec![proxy_address.to_string()],
+                    None,
+                )
+                .await;
+                let result = match connected {
+                    Ok(gateway) => {
+                        let targets = gateway.initial_targets();
+                        gateway.close().await.unwrap();
+                        Ok(targets)
+                    }
+                    Err(error) => Err(error),
+                };
+                proxy_task.abort();
+                host.shutdown().await.unwrap();
+                assert!(
+                    result.is_ok(),
+                    "a gateway with a five-second handshake delay must connect: {:?}",
+                    result.as_ref().err()
+                );
+                assert_eq!(result.unwrap()[0].environment, "slow-cellular");
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_slow_cold_tunnel_does_not_drop_the_first_request() {
+        use t3_code_ls_transport::{Admission, Host, HostConfig};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+            time::timeout,
+        };
+
+        runtime().unwrap().block_on(async {
+            timeout(Duration::from_secs(30), async {
+                let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+                let backend = TcpListener::bind(loopback).await.unwrap();
+                let key = SecretKey::generate();
+                let admission = Admission::new();
+                admission.grant(key.public());
+                let host = Host::bind(
+                    SecretKey::generate(),
+                    Network::Loopback,
+                    HostConfig::new(backend.local_addr().unwrap(), admission),
+                )
+                .await
+                .unwrap();
+                let host_address = *host.addr().ip_addrs().next().unwrap();
+                let (proxy_address, proxy_task) =
+                    delay_first_datagram(host_address, Duration::from_secs(12)).await;
+                let serving = tokio::spawn(async move {
+                    let (mut socket, _) = backend.accept().await.unwrap();
+                    let mut bytes = [0; 5];
+                    socket.read_exact(&mut bytes).await.unwrap();
+                    assert_eq!(&bytes, b"hello");
+                    socket.write_all(b"ready").await.unwrap();
+                });
+                let remote = host.id().to_string();
+                let tunnel = tokio::task::spawn_blocking(move || {
+                    IrohTunnel::open(
+                        key.to_bytes().to_vec(),
+                        remote,
+                        vec![proxy_address.to_string()],
+                        None,
+                    )
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                let address =
+                    SocketAddr::from((Ipv4Addr::LOCALHOST, tunnel.port().unwrap().unwrap()));
+                let mut socket = TcpStream::connect(address).await.unwrap();
+                socket.write_all(b"hello").await.unwrap();
+                let mut response = [0; 5];
+                let received = socket.read_exact(&mut response).await;
+                let attempts = host.stats().backend_attempts;
+                tokio::task::spawn_blocking(move || tunnel.close())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                proxy_task.abort();
+                serving.abort();
+                host.shutdown().await.unwrap();
+                assert!(
+                    received.is_ok(),
+                    "the first request must survive a twelve-second handshake delay: {received:?}"
+                );
+                assert_eq!(&response, b"ready");
+                assert_eq!(attempts, 1);
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_slow_target_refresh_keeps_the_authenticated_gateway() {
+        use iroh::{Endpoint, Watcher, endpoint::presets};
+        use t3_code_ls_transport::GATEWAY_ALPN;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            time::{sleep, timeout},
+        };
+
+        runtime().unwrap().block_on(async {
+            timeout(Duration::from_secs(15), async {
+                let endpoint = Endpoint::builder(presets::Minimal)
+                    .clear_ip_transports()
+                    .bind_addr((Ipv4Addr::LOCALHOST, 0))
+                    .unwrap()
+                    .alpns(vec![GATEWAY_ALPN.to_vec()])
+                    .bind()
+                    .await
+                    .unwrap();
+                let mut addresses = endpoint.watch_addr();
+                while addresses.get().is_empty() {
+                    addresses.updated().await.unwrap();
+                }
+                let route = addresses.get();
+                let key = SecretKey::generate();
+                let expected_peer = key.public();
+                let server = endpoint.clone();
+                let serving = tokio::spawn(async move {
+                    let connection = server.accept().await.unwrap().await.unwrap();
+                    assert_eq!(connection.remote_id(), expected_peer);
+                    for reply in 0..2 {
+                        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+                        assert_eq!(recv.read_u8().await.unwrap(), 1);
+                        if reply == 1 {
+                            // Delay the application reply; Iroh may choose another
+                            // path after a handshake, so a UDP proxy cannot impose this.
+                            sleep(Duration::from_secs(5)).await;
+                        }
+                        send.write_u8(0).await.unwrap();
+                        send.write_u64(1).await.unwrap();
+                        send.write_u16(1).await.unwrap();
+                        send.write_all(expected_peer.as_bytes()).await.unwrap();
+                        send.write_u16(13).await.unwrap();
+                        send.write_all(b"slow-cellular").await.unwrap();
+                        send.finish().unwrap();
+                    }
+                    connection.closed().await;
+                });
+                let gateway = IrohGateway::connect(
+                    key.to_bytes().to_vec(),
+                    endpoint.id().to_string(),
+                    route.ip_addrs().map(ToString::to_string).collect(),
+                    None,
+                )
+                .await
+                .unwrap();
+                assert_eq!(gateway.initial_targets()[0].environment, "slow-cellular");
+                let refreshed = gateway.refresh_targets().await;
+                serving.abort();
+                gateway.close().await.unwrap();
+                endpoint.close().await;
+                assert!(
+                    refreshed.is_ok(),
+                    "a five-second target reply must not reject the gateway: {:?}",
+                    refreshed.as_ref().err()
+                );
+                assert_eq!(refreshed.unwrap()[0].environment, "slow-cellular");
             })
             .await
             .unwrap();
