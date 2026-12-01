@@ -78,6 +78,7 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly wsBaseUrl: string;
       readonly bearerToken: string;
       readonly connectionMethod: ClientConnectionMethod;
+      readonly timeoutMs?: number;
     }) => Effect.Effect<AuthorizedRemoteEnvironment, ConnectionAttemptError>;
     readonly authorizeDpop: (input: {
       readonly expectedEnvironmentId: EnvironmentId;
@@ -87,6 +88,7 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
        * environment's LAN or tailnet address.
        */
       readonly directEndpoint?: { readonly httpBaseUrl: string; readonly wsBaseUrl: string };
+      readonly timeoutMs?: number;
     }) => Effect.Effect<AuthorizedRemoteEnvironment, ConnectionAttemptError>;
     /** A saved address paired with this device's DPoP key, which renews with the host itself. */
     readonly authorizeDirectDpop: (input: {
@@ -94,6 +96,7 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly connectionId: string;
       readonly httpBaseUrl: string;
       readonly wsBaseUrl: string;
+      readonly timeoutMs?: number;
     }) => Effect.Effect<AuthorizedRemoteEnvironment, ConnectionAttemptError>;
     readonly authorizeDirectDpopHttp: (
       connection: DirectDpopConnection,
@@ -105,6 +108,7 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
     readonly authorizeDpopHttp: (input: {
       readonly expectedEnvironmentId: EnvironmentId;
       readonly rejectedAccessToken?: string;
+      readonly timeoutMs?: number;
     }) => Effect.Effect<AuthorizedRemoteHttpEnvironment, ConnectionAttemptError>;
     /**
      * Lets the next direct authorization of this address skip its own descriptor
@@ -216,6 +220,7 @@ export const make = Effect.gen(function* () {
       readonly expectedEnvironmentId: EnvironmentId;
       readonly httpBaseUrl: string;
       readonly connectionMethod: ClientConnectionMethod;
+      readonly timeoutMs?: number;
     }) {
       const checked = checkedDescriptors.get(input.httpBaseUrl);
       checkedDescriptors.delete(input.httpBaseUrl);
@@ -229,10 +234,10 @@ export const make = Effect.gen(function* () {
           : yield* fetchDescriptor(
               input.httpBaseUrl,
               input.connectionMethod,
-              // An SSH forward listens on loopback but reaches a remote host.
-              input.connectionMethod === "direct" && isNearbyAddress(input.httpBaseUrl)
-                ? NEARBY_DESCRIPTOR_TIMEOUT_MS
-                : undefined,
+              input.timeoutMs ??
+                (input.connectionMethod === "direct" && isNearbyAddress(input.httpBaseUrl)
+                  ? NEARBY_DESCRIPTOR_TIMEOUT_MS
+                  : undefined),
             ).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
       if (descriptor.environmentId !== input.expectedEnvironmentId) {
         return yield* environmentMismatchError({
@@ -253,6 +258,7 @@ export const make = Effect.gen(function* () {
       readonly wsBaseUrl: string;
       readonly bearerToken: string;
       readonly connectionMethod: ClientConnectionMethod;
+      readonly timeoutMs?: number;
     }) {
       const descriptor = yield* verifyDirectEndpoint(input);
       const socketUrl = yield* resolveRemoteWebSocketConnectionUrl({
@@ -261,6 +267,7 @@ export const make = Effect.gen(function* () {
         bearerToken: input.bearerToken,
         clientMetadata: presentation.metadata,
         connectionMethod: input.connectionMethod,
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       }).pipe(
         Effect.mapError(mapRemoteEnvironmentError),
         Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -380,9 +387,14 @@ export const make = Effect.gen(function* () {
       environmentId: EnvironmentId,
       thumbprint: string,
       identity: ClientCapabilities.CloudSessionIdentity,
+      timeoutMs?: number,
     ) {
       const bootstrap = yield* obtainBootstrap(environmentId, identity);
-      const descriptor = yield* fetchDescriptor(bootstrap.endpoint.httpBaseUrl, "relay").pipe(
+      const descriptor = yield* fetchDescriptor(
+        bootstrap.endpoint.httpBaseUrl,
+        "relay",
+        timeoutMs,
+      ).pipe(
         Effect.provideService(HttpClient.HttpClient, httpClient),
         Effect.withSpan("environment.authorization.descriptor"),
       );
@@ -412,6 +424,7 @@ export const make = Effect.gen(function* () {
         credential: bootstrap.credential,
         dpopProof: bootstrapProof,
         clientMetadata: presentation.metadata,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
       }).pipe(
         Effect.mapError((error) =>
           error._tag === "EnvironmentConnectApprovalPendingError"
@@ -492,6 +505,7 @@ export const make = Effect.gen(function* () {
           input.expectedEnvironmentId,
           thumbprint,
           identity,
+          input.timeoutMs,
         ).pipe(
           Effect.flatMap((issued) =>
             tokenLock.withPermits(1)(
@@ -518,7 +532,8 @@ export const make = Effect.gen(function* () {
             ),
           ),
           Effect.timeoutOrElse({
-            duration: DPOP_AUTHORIZATION_TIMEOUT_MS,
+            duration:
+              input.timeoutMs === undefined ? DPOP_AUTHORIZATION_TIMEOUT_MS : 3 * input.timeoutMs,
             orElse: () =>
               Effect.fail(
                 new ConnectionTransientError({
@@ -590,6 +605,7 @@ export const make = Effect.gen(function* () {
           credential: current.accessToken,
           credentialType: AuthAccessTokenType,
           dpopProof: proof,
+          ...(connection.timeoutMs === undefined ? {} : { timeoutMs: connection.timeoutMs }),
         }).pipe(
           Effect.mapError((error) => mapRemoteDpopEnvironmentError(error, "direct")),
           Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -624,8 +640,13 @@ export const make = Effect.gen(function* () {
         expectedEnvironmentId: input.expectedEnvironmentId,
         httpBaseUrl: input.httpBaseUrl,
         connectionMethod: "direct",
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       });
-      const connection = { connectionId: input.connectionId, httpBaseUrl: input.httpBaseUrl };
+      const connection = {
+        connectionId: input.connectionId,
+        httpBaseUrl: input.httpBaseUrl,
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      };
       const openSocket = (credential: DpopConnectionCredential) =>
         resolveRemoteDpopWebSocketConnectionUrl({
           wsBaseUrl: input.wsBaseUrl,
@@ -641,6 +662,7 @@ export const make = Effect.gen(function* () {
               ),
           clientMetadata: presentation.metadata,
           connectionMethod: "direct",
+          ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
       let credential = yield* directDpopToken(connection);
       let socket = yield* openSocket(credential);
@@ -691,6 +713,7 @@ export const make = Effect.gen(function* () {
             expectedEnvironmentId: input.expectedEnvironmentId,
             httpBaseUrl: endpoint.httpBaseUrl,
             connectionMethod: "direct",
+            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
           });
     const authorized = (
       token: TokenStore.RemoteDpopAccessToken,
@@ -700,15 +723,18 @@ export const make = Effect.gen(function* () {
     // A cached token comes without a descriptor. That read needs no ticket, so
     // it runs beside the ticket request, and a failed ticket abandons it.
     const openSocket = Effect.fnUntraced(function* (issued: IssuedDpopToken, timeoutMs?: number) {
-      const socket = createDpopSocketUrl(issued.token, timeoutMs, endpoint).pipe(Effect.result);
+      const socket = createDpopSocketUrl(issued.token, input.timeoutMs ?? timeoutMs, endpoint).pipe(
+        Effect.result,
+      );
       const known = directDescriptor ?? issued.descriptor;
       if (known !== undefined) {
         return Result.map(yield* socket, (socketUrl) => authorized(issued.token, socketUrl, known));
       }
-      const reading = yield* fetchDescriptor(issued.token.endpoint.httpBaseUrl, "relay").pipe(
-        Effect.provideService(HttpClient.HttpClient, httpClient),
-        Effect.forkChild,
-      );
+      const reading = yield* fetchDescriptor(
+        issued.token.endpoint.httpBaseUrl,
+        "relay",
+        input.timeoutMs,
+      ).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.forkChild);
       const opened = yield* socket;
       if (Result.isFailure(opened)) {
         yield* Fiber.interrupt(reading);

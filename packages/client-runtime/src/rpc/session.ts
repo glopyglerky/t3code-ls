@@ -49,6 +49,7 @@ import {
   withoutEnvironmentThemes,
 } from "../state/serverConfigProjection.ts";
 import { environmentMismatchError } from "../connection/errors.ts";
+import { isConfiguredRemoteTarget, REMOTE_REQUEST_TIMEOUT_MS } from "../connection/timeouts.ts";
 import { recordServerClock } from "../clock.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
@@ -146,7 +147,6 @@ function serverConfigReplayEvents(
 }
 
 const isSocketErrorReason = Schema.is(Socket.SocketErrorReason);
-const PING_TIMEOUT_SECONDS = Duration.toSeconds(PING_TIMEOUT);
 
 function mapSessionRpcError(
   error: InitialConfigError | ProbeError | ServerConfigSubscriptionError | ConnectionAttemptError,
@@ -209,6 +209,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
   });
 
   const connect = Effect.fnUntraced(function* (connection: PreparedConnection) {
+    const remote = isConfiguredRemoteTarget(connection.target);
+    const pingTimeout = remote ? REMOTE_REQUEST_TIMEOUT_MS : PING_TIMEOUT;
     const via = connection.target._tag === "RelayConnectionTarget" ? "relay" : "direct";
     yield* Effect.annotateCurrentSpan({
       "connection.environment.id": connection.environmentId,
@@ -234,7 +236,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             ? translatableDetail(
                 msg("{host} stopped responding for {seconds}s.", {
                   host: connection.label,
-                  seconds: String(PING_TIMEOUT_SECONDS),
+                  seconds: String(Duration.toSeconds(pingTimeout)),
                 }),
                 UNRESPONSIVE_HOST_HINT,
               )
@@ -269,7 +271,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     ).pipe(
       Layer.provide(
         Socket.layerWebSocket(socketUrl.toString(), {
-          openTimeout: SOCKET_OPEN_TIMEOUT,
+          openTimeout: remote ? REMOTE_REQUEST_TIMEOUT_MS : SOCKET_OPEN_TIMEOUT,
         }),
       ),
       Layer.provide(Layer.succeed(Socket.WebSocketConstructor, countingWebSocketConstructor)),
@@ -278,7 +280,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       RpcClient.Protocol,
       RpcClient.makeProtocolSocket({
         pingInterval: options.pingInterval,
-        pingTimeout: PING_TIMEOUT,
+        pingTimeout,
         retryTransientErrors: false,
         retryPolicy: Schedule.recurs(0),
         // RpcClient runs this before it fails the open requests.

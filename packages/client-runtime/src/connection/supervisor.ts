@@ -45,6 +45,13 @@ import {
   type ReportedEndpoint,
 } from "./routes.ts";
 
+import {
+  isConfiguredRemoteTarget,
+  REMOTE_REQUEST_TIMEOUT_MS,
+  REMOTE_SETUP_TIMEOUT_MS,
+  REMOTE_RETRY_MAX_DELAY_MS,
+} from "./timeouts.ts";
+
 const RETRY_BASE_DELAY_MS = 1_000;
 const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 300_000;
@@ -170,8 +177,12 @@ export interface EnvironmentSupervisorOptions {
   >;
 }
 
-function retryDelayMs(failureCount: number, random: number): number {
-  const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** (failureCount + 1));
+function retryDelayMs(
+  failureCount: number,
+  random: number,
+  maxDelayMs = RETRY_MAX_DELAY_MS,
+): number {
+  const ceiling = Math.min(maxDelayMs, RETRY_BASE_DELAY_MS * 2 ** (failureCount + 1));
   return Math.round(ceiling / 2 + (ceiling / 2) * random);
 }
 
@@ -757,21 +768,24 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const probeTimeoutFor = (
     next: ConnectedLeaseSignal,
     routeKind: ConnectionRouteKind | undefined,
+    target: ConnectionTarget,
   ): Duration.Input | undefined => {
+    const budget = (local: Duration.Input) =>
+      isConfiguredRemoteTarget(target) ? REMOTE_REQUEST_TIMEOUT_MS : local;
     switch (next._tag) {
       case "RetryRequested":
-        return QUICK_CONNECTION_PROBE_TIMEOUT;
+        return budget(QUICK_CONNECTION_PROBE_TIMEOUT);
       case "NetworkChanged":
-        return next.network === "offline" ? QUICK_CONNECTION_PROBE_TIMEOUT : undefined;
+        return next.network === "offline" ? budget(QUICK_CONNECTION_PROBE_TIMEOUT) : undefined;
       case "Wakeup":
         if (next.reason === "application-active") {
-          return CONNECTION_PROBE_TIMEOUT;
+          return budget(CONNECTION_PROBE_TIMEOUT);
         }
         // After a long suspension the data on screen is stale, so a slow
         // answer reconnects as quickly as a missing one, even on a remote
         // route where a reconnect takes longer than the wait it replaces.
         if (next.reason === "application-active-long") {
-          return LONG_RESUME_PROBE_TIMEOUT;
+          return budget(LONG_RESUME_PROBE_TIMEOUT);
         }
         if (next.reason !== "application-active-probe" && next.reason !== "network-changed") {
           return undefined;
@@ -779,11 +793,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         // Only loopback and LAN answer within 3 seconds reliably. A tailnet
         // over DERP, a VPN, or the relay can spike past it on a live socket;
         // a dead one is still caught early by the silent socket check.
-        return answersQuickly(routeKind)
-          ? QUICK_CONNECTION_PROBE_TIMEOUT
-          : CONNECTION_PROBE_TIMEOUT;
+        return budget(
+          answersQuickly(routeKind) ? QUICK_CONNECTION_PROBE_TIMEOUT : CONNECTION_PROBE_TIMEOUT,
+        );
       case "RequestUnanswered":
-        return CONNECTION_PROBE_TIMEOUT;
+        return budget(CONNECTION_PROBE_TIMEOUT);
       case "ConnectRequested":
       case "DisconnectRequested":
       case "BetterRouteAvailable":
@@ -828,9 +842,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       while ((yield* driver.checkHost(lease.prepared)) !== "answered") {
         yield* Effect.sleep(SILENT_SOCKET_RECHECK_EVERY);
       }
-      if (!answersQuickly(routeKind) && !longResume) {
+      const remote = isConfiguredRemoteTarget(lease.prepared.target);
+      if (remote || (!answersQuickly(routeKind) && !longResume)) {
+        // A fresh HTTP stream can answer while QUIC is still recovering the
+        // socket's stream. Give its in-flight request the same delivery budget.
         const silentFor = (yield* Clock.monotonicTimeNanos) - startedAt;
-        const remaining = Duration.toNanosUnsafe(REMOTE_SILENT_SOCKET_AFTER) - silentFor;
+        const remaining =
+          Duration.toNanosUnsafe(remote ? REMOTE_REQUEST_TIMEOUT_MS : REMOTE_SILENT_SOCKET_AFTER) -
+          silentFor;
         if (remaining > 0n) yield* Effect.sleep(Duration.nanos(remaining));
       }
       return (yield* socketSilent) ? ("silent" as const) : ("alive" as const);
@@ -883,7 +902,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ) {
         yield* requestBetterRouteCheck(lease);
       }
-      const probeTimeout = probeTimeoutFor(next, routeKind);
+      const probeTimeout = probeTimeoutFor(next, routeKind, lease.prepared.target);
       if (probeTimeout === undefined) {
         continue;
       }
@@ -965,9 +984,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             continue;
           }
           yield* stopProbe;
-          // A long suspension leaves the socket suspect even when the network
-          // reports offline, so it is replaced like a silent one.
-          if (longResume) return true;
+          // A saved remote path gets its full delivery window. Once it
+          // expires, try a fresh session even if the platform's offline
+          // report is stale. This never replays requests from the old socket.
+          if (longResume || isConfiguredRemoteTarget(lease.prepared.target)) return true;
           return yield* new ConnectionTransientError({
             reason: "timeout",
             ...translatableDetail(
@@ -990,7 +1010,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           yield* stopProbe;
           return endDuringProbe === "reset";
         }
-        const signalTimeout = probeTimeoutFor(probeEvent.signal, routeKind);
+        const signalTimeout = probeTimeoutFor(probeEvent.signal, routeKind, lease.prepared.target);
         if (signalTimeout !== undefined) {
           // A retry or network signal wants a definite answer, even when its
           // own deadline lands after the foreground one.
@@ -1046,7 +1066,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // a route that fails late does not eat the next route's time.
       Effect.gen(function* () {
         const routes = connectionRoutes(yield* Ref.get(currentEntry));
-        const setup = Duration.toNanosUnsafe(Duration.times(establishmentTimeout, routes.length));
+        const setup = routes.reduce(
+          (total, route) =>
+            total +
+            Duration.toNanosUnsafe(
+              isConfiguredRemoteTarget(route.target)
+                ? REMOTE_SETUP_TIMEOUT_MS
+                : establishmentTimeout,
+            ),
+          0n,
+        );
         // The desktop bounds SSH preparation, which may download a server
         // release, so for SSH-only entries the clock stops while preparing.
         const pausesWhilePreparing = routes.every((route) => connectionRouteKind(route) === "ssh");
@@ -1362,7 +1391,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
                 APPROVAL_PENDING_RETRY_DELAY_MS,
                 retryDelayMs(backoffFailures - 1, yield* Random.next),
               )
-            : retryDelayMs(backoffFailures - 1, yield* Random.next);
+            : retryDelayMs(
+                backoffFailures - 1,
+                yield* Random.next,
+                isConfiguredRemoteTarget(target) ? REMOTE_RETRY_MAX_DELAY_MS : RETRY_MAX_DELAY_MS,
+              );
       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({
         previousAttempt,
         failureCount,

@@ -161,6 +161,7 @@ export interface DirectDpopConnection {
   /** The credential store key. */
   readonly connectionId: string;
   readonly httpBaseUrl: string;
+  readonly timeoutMs?: number;
 }
 
 export interface PreparedConnection {

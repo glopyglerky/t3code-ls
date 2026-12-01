@@ -52,6 +52,7 @@ import {
 } from "./compatibility.ts";
 import { credentialConnectionId } from "./routes.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
+import { isConfiguredRemoteTarget, REMOTE_REQUEST_TIMEOUT_MS } from "./timeouts.ts";
 
 export class ConnectionResolver extends Context.Service<
   ConnectionResolver,
@@ -155,6 +156,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
       const authorized = yield* remote.authorizeDpop({
         expectedEnvironmentId: target.environmentId,
         directEndpoint: { httpBaseUrl: profile.httpBaseUrl, wsBaseUrl: profile.wsBaseUrl },
+        timeoutMs: REMOTE_REQUEST_TIMEOUT_MS,
       });
       return { ...authorized, target } satisfies PreparedConnection;
     }
@@ -173,6 +175,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
             connectionId: credentialConnectionId(target.connectionId),
             httpBaseUrl: profile.httpBaseUrl,
             wsBaseUrl: profile.wsBaseUrl,
+            timeoutMs: REMOTE_REQUEST_TIMEOUT_MS,
           })
         : yield* remote.authorizeBearer({
             expectedEnvironmentId: target.environmentId,
@@ -180,6 +183,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
             wsBaseUrl: profile.wsBaseUrl,
             bearerToken: credential.token,
             connectionMethod: "direct",
+            timeoutMs: REMOTE_REQUEST_TIMEOUT_MS,
           });
     return {
       ...authorized,
@@ -195,6 +199,7 @@ const makeRelayBroker = Effect.fn("clientRuntime.connection.broker.makeRelay")(f
     function* (target: RelayConnectionTarget) {
       const authorized = yield* remote.authorizeDpop({
         expectedEnvironmentId: target.environmentId,
+        timeoutMs: REMOTE_REQUEST_TIMEOUT_MS,
       });
       return {
         ...authorized,
@@ -270,6 +275,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
       wsBaseUrl: prepared.bootstrap.wsBaseUrl,
       bearerToken: prepared.bearerToken,
       connectionMethod: "ssh",
+      timeoutMs: REMOTE_REQUEST_TIMEOUT_MS,
     });
     return {
       ...authorized,
@@ -313,6 +319,7 @@ export const make = Effect.gen(function* () {
       authorizedDescriptor ??
       (yield* fetchRemoteEnvironmentDescriptor({
         httpBaseUrl: prepared.httpBaseUrl,
+        ...(isConfiguredRemoteTarget(target) ? { timeoutMs: REMOTE_REQUEST_TIMEOUT_MS } : {}),
       }).pipe(
         Effect.mapError(mapRemoteEnvironmentError),
         Effect.provideService(HttpClient.HttpClient, httpClient),
