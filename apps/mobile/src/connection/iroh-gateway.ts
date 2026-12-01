@@ -47,7 +47,6 @@ export function createIrohGatewayPool(native: GatewayNative, now: () => number =
   let selected: SelectedGateway | undefined;
   let nextProbeAt = 0;
   let probing: Promise<void> | undefined;
-  const fallbacks = new Map<string, GatewayTarget>();
 
   const knownTargets = (targets: ReadonlyArray<GatewayTarget>) =>
     targets.filter((target) => peers.some((peer) => sameTarget(peer, target)));
@@ -57,14 +56,6 @@ export function createIrohGatewayPool(native: GatewayNative, now: () => number =
     peers.some((peer) => selected !== undefined && sameTarget(peer, selected.peer)) &&
     peers.some((peer) => sameTarget(peer, target)) &&
     selected.targets.some((allowed) => sameTarget(allowed, target));
-
-  const migrateFallbacks = () => {
-    for (const [handle, target] of fallbacks) {
-      if (!covers(target)) continue;
-      fallbacks.delete(handle);
-      void native.close(handle).catch(() => undefined);
-    }
-  };
 
   const retire = async () => {
     const previous = selected;
@@ -82,7 +73,6 @@ export function createIrohGatewayPool(native: GatewayNative, now: () => number =
         const targets = knownTargets(listed);
         if (targets.length > 0) {
           selected = { ...existing, targets };
-          migrateFallbacks();
           return;
         }
       }
@@ -105,7 +95,6 @@ export function createIrohGatewayPool(native: GatewayNative, now: () => number =
       if (atRevision === revision && targets.length > 0) {
         preferred = peer;
         selected = { peer, handle: result.handle, targets };
-        migrateFallbacks();
         return;
       }
       await native.closeGateway(result.handle).catch(() => undefined);
@@ -135,13 +124,8 @@ export function createIrohGatewayPool(native: GatewayNative, now: () => number =
     configure,
     refresh,
     covers,
-    trackFallback(handle: string, target: GatewayTarget) {
-      fallbacks.set(handle, target);
-      migrateFallbacks();
-    },
-    forgetFallback(handle: string) {
-      fallbacks.delete(handle);
-    },
+    // Existing direct tunnels remain owned by the caller. Discovery only makes
+    // a gateway available to future opens; it cannot verify a replacement session.
     async open(target: GatewayTarget) {
       void refresh();
       const gateway = selected;

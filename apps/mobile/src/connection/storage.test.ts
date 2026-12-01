@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "@effect/vitest";
 import {
   BearerConnectionCredential,
@@ -6,6 +7,7 @@ import {
   BearerConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import {
+  type ConnectionCatalogDocument,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   registerConnectionInCatalog,
 } from "@t3tools/client-runtime/platform";
@@ -30,11 +32,11 @@ vi.mock("expo", () => ({
 }));
 
 const gateway = vi.hoisted(() => ({
-  configure: vi.fn(async (): Promise<void> => undefined),
+  configure: vi.fn(async (_catalog: ConnectionCatalogDocument): Promise<void> => undefined),
 }));
 
 vi.mock("./iroh-gateway-platform", () => ({
-  configureIrohGateways: gateway.configure,
+  configureIrohGateways: async (catalog: ConnectionCatalogDocument) => gateway.configure(catalog),
 }));
 
 import { CONNECTION_CATALOG_KEY, LEGACY_CONNECTIONS_KEY, make } from "./catalog-store";
@@ -116,6 +118,25 @@ describe("mobile connection catalog storage", () => {
       expect(JSON.parse(memory.values.get(CONNECTION_CATALOG_KEY) ?? "null")).toMatchObject({
         disabledEnvironmentIds: [environmentId],
       });
+    }),
+  );
+
+  it.effect("keeps saved routes usable when background gateway discovery fails", () =>
+    Effect.gen(function* () {
+      const memory = makeStorage({});
+      const catalog = yield* make().pipe(
+        Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
+      );
+      gateway.configure.mockRejectedValueOnce(new Error("gateway discovery failed"));
+      expect(yield* catalog.read).toEqual(EMPTY_CONNECTION_CATALOG_DOCUMENT);
+      // Let the rejected native promise settle without leaving an unhandled rejection.
+      yield* Effect.promise(() => setImmediate());
+
+      gateway.configure.mockRejectedValueOnce(new Error("gateway refresh failed"));
+      yield* catalog.update((document) => document);
+      yield* Effect.promise(() => setImmediate());
+      expect(yield* catalog.read).toEqual(EMPTY_CONNECTION_CATALOG_DOCUMENT);
+      expect(memory.values.has(CONNECTION_CATALOG_KEY)).toBe(true);
     }),
   );
 

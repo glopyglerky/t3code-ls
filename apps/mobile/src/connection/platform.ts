@@ -232,24 +232,16 @@ const layerCapabilities = Layer.effectContext(
           return Effect.acquireRelease(
             Effect.tryPromise({
               try: async () => {
-                const canUpgrade = target !== undefined && !irohGateway?.covers(target);
                 const gatewayLease =
                   target === undefined ? undefined : await irohGateway?.open(target);
                 if (gatewayLease !== undefined)
                   return { ...gatewayLease, viaGateway: true as const };
 
-                const direct = await module.open(peer.endpointId, peer.addresses, peer.relay);
-                if (canUpgrade && target !== undefined)
-                  irohGateway?.trackFallback(direct.handle, target);
-                return direct;
+                return module.open(peer.endpointId, peer.addresses, peer.relay);
               },
               catch: unavailable,
             }),
-            (lease) =>
-              Effect.promise(() => {
-                irohGateway?.forgetFallback(lease.handle);
-                return module.close(lease.handle).catch(() => undefined);
-              }),
+            (lease) => Effect.promise(() => module.close(lease.handle).catch(() => undefined)),
           ).pipe(
             Effect.flatMap((lease) => {
               const port = Number(lease.port);

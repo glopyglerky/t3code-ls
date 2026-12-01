@@ -180,7 +180,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     yield* saveIrohRouteReceipt(migrated);
     // Discovery can outlast a usable direct route on cellular. Release the
     // catalog lock so each saved environment can start connecting immediately.
-    yield* Effect.sync(() => void configureIrohGateways(migrated));
+    yield* Effect.sync(() => void configureIrohGateways(migrated).catch(() => undefined));
     return migrated;
   });
 
@@ -194,7 +194,7 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
           yield* setItem(CONNECTION_CATALOG_KEY, encoded);
           yield* Ref.set(state, Option.some(next));
           yield* saveIrohRouteReceipt(next);
-          yield* Effect.sync(() => void configureIrohGateways(next));
+          yield* Effect.sync(() => void configureIrohGateways(next).catch(() => undefined));
         }),
       );
     },

@@ -63,14 +63,12 @@ describe("mobile Iroh gateway", () => {
     await expect(pool.open(second)).resolves.toMatchObject({ handle: "second/second" });
   });
 
-  it("uses direct fallback when none respond and upgrades only admitted matches", async () => {
+  it("offers new gateway connections only for admitted matches", async () => {
     const native = fakeNative();
     native.prepareGateway.mockRejectedValue(new Error("offline"));
     const pool = createIrohGatewayPool(native, () => 0);
     await pool.configure([first, second]);
     await expect(pool.open(second)).resolves.toBeUndefined();
-    pool.trackFallback("fallback-first", first);
-    pool.trackFallback("fallback-second", second);
 
     native.prepareGateway.mockResolvedValue({
       handle: "first",
@@ -78,9 +76,40 @@ describe("mobile Iroh gateway", () => {
     });
     await pool.refresh(true);
 
-    expect(native.close).toHaveBeenCalledExactlyOnceWith("fallback-first");
+    expect(native.close).not.toHaveBeenCalled();
     await expect(pool.open(first)).resolves.toMatchObject({ handle: "first/first" });
     await expect(pool.open(second)).resolves.toBeUndefined();
+  });
+
+  it("does not close caller-owned tunnels when discovered gateway targets cannot open", async () => {
+    const native = fakeNative();
+    const reply = Promise.withResolvers<Awaited<ReturnType<typeof native.prepareGateway>>>();
+    native.prepareGateway.mockReturnValueOnce(reply.promise);
+    const pool = createIrohGatewayPool(native, () => 0);
+    const discovering = pool.configure([first, second]);
+
+    // A listed target can still be unreachable through the gateway.
+    native.openGatewayTarget.mockRejectedValueOnce(new Error("gateway target unreachable"));
+    reply.resolve({ handle: "first", targets: [first, second] });
+    await discovering;
+
+    await expect(pool.open(first)).resolves.toBeUndefined();
+    expect(native.close).not.toHaveBeenCalled();
+  });
+
+  it("closes an unclaimed gateway tunnel when its saved target is removed during open", async () => {
+    const native = fakeNative();
+    const pool = createIrohGatewayPool(native, () => 0);
+    await pool.configure([first, second]);
+    const reply = Promise.withResolvers<Awaited<ReturnType<typeof native.openGatewayTarget>>>();
+    native.openGatewayTarget.mockReturnValueOnce(reply.promise);
+    const opening = pool.open(first);
+
+    await pool.configure([second]);
+    reply.resolve({ handle: "stale-target", port: "1234" });
+
+    await expect(opening).resolves.toBeUndefined();
+    expect(native.close).toHaveBeenCalledExactlyOnceWith("stale-target");
   });
 
   it("discards a gateway that responds after its saved route was removed", async () => {
