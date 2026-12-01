@@ -1,4 +1,3 @@
-import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "@effect/vitest";
 import {
   BearerConnectionCredential,
@@ -127,14 +126,17 @@ describe("mobile connection catalog storage", () => {
       const catalog = yield* make().pipe(
         Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
       );
-      gateway.configure.mockRejectedValueOnce(new Error("gateway discovery failed"));
+      const discovery = Promise.withResolvers<void>();
+      gateway.configure.mockReturnValueOnce(discovery.promise);
       expect(yield* catalog.read).toEqual(EMPTY_CONNECTION_CATALOG_DOCUMENT);
-      // Let the rejected native promise settle without leaving an unhandled rejection.
-      yield* Effect.promise(() => setImmediate());
+      discovery.reject(new Error("gateway discovery failed"));
+      yield* Effect.promise(() => discovery.promise.catch(() => undefined));
 
-      gateway.configure.mockRejectedValueOnce(new Error("gateway refresh failed"));
+      const refresh = Promise.withResolvers<void>();
+      gateway.configure.mockReturnValueOnce(refresh.promise);
       yield* catalog.update((document) => document);
-      yield* Effect.promise(() => setImmediate());
+      refresh.reject(new Error("gateway refresh failed"));
+      yield* Effect.promise(() => refresh.promise.catch(() => undefined));
       expect(yield* catalog.read).toEqual(EMPTY_CONNECTION_CATALOG_DOCUMENT);
       expect(memory.values.has(CONNECTION_CATALOG_KEY)).toBe(true);
     }),
