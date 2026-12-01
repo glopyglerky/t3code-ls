@@ -256,6 +256,11 @@ const requestsTo = (harness: Effect.Success<ReturnType<typeof makeHarness>>, pat
 const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBearer")(function* (
   harness: Effect.Success<ReturnType<typeof makeHarness>>,
   times: number,
+  input: {
+    readonly httpBaseUrl?: string;
+    readonly credential?: ConnectionCredential;
+    readonly authorization?: "t3-connect";
+  } = {},
 ) {
   const target = new BearerConnectionTarget({
     environmentId: ENVIRONMENT_ID,
@@ -269,8 +274,9 @@ const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBear
         connectionId: target.connectionId,
         environmentId: ENVIRONMENT_ID,
         label: target.label,
-        httpBaseUrl: ENDPOINT.httpBaseUrl,
-        wsBaseUrl: ENDPOINT.wsBaseUrl,
+        httpBaseUrl: input.httpBaseUrl ?? ENDPOINT.httpBaseUrl,
+        wsBaseUrl: input.httpBaseUrl?.replace(/^http/, "ws") ?? ENDPOINT.wsBaseUrl,
+        ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
       }),
     ),
     enabled: true,
@@ -286,7 +292,10 @@ const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBear
           remove: unused,
         }),
         Layer.succeed(ConnectionCredentialStore.ConnectionCredentialStore, {
-          get: () => Effect.succeedSome(new BearerConnectionCredential({ token: "bearer-token" })),
+          get: () =>
+            Effect.succeedSome(
+              input.credential ?? new BearerConnectionCredential({ token: "bearer-token" }),
+            ),
           put: unused,
           remove: unused,
         }),
@@ -308,6 +317,75 @@ const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBear
 });
 
 describe("RemoteEnvironmentAuthorization", () => {
+  it.effect.each(["bearer", "dpop", "t3-connect"] as const)(
+    "cellular remote authorizes a saved loopback forward after slow descriptor and %s ticket replies",
+    (authorization) =>
+      Effect.gen(function* () {
+        const credential =
+          authorization === "bearer"
+            ? new BearerConnectionCredential({ token: "saved-bearer" })
+            : new DpopConnectionCredential({
+                accessToken: "saved-dpop",
+                expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+              });
+        const descriptorStarted = Promise.withResolvers<void>();
+        const descriptorRelease = Promise.withResolvers<Response>();
+        const ticketStarted = Promise.withResolvers<void>();
+        const ticketRelease = Promise.withResolvers<Response>();
+        const harness = yield* makeHarness({
+          responses: [
+            () => {
+              descriptorStarted.resolve();
+              return descriptorRelease.promise;
+            },
+            () => {
+              ticketStarted.resolve();
+              return ticketRelease.promise;
+            },
+          ],
+          credentials: [["direct-1", credential]],
+          ...(authorization === "t3-connect" ? { initialToken: persistedToken() } : {}),
+        });
+        const preparing = yield* prepareDirectBearer(harness, 1, {
+          httpBaseUrl: "http://127.0.0.1:3781",
+          credential,
+          ...(authorization === "t3-connect" ? { authorization } : {}),
+        }).pipe(Effect.forkChild);
+        expect(
+          yield* Effect.raceFirst(
+            Effect.promise(() => descriptorStarted.promise).pipe(Effect.as("requested")),
+            Fiber.join(preparing).pipe(Effect.as("completed")),
+          ),
+        ).toBe("requested");
+        yield* TestClock.adjust("12 seconds");
+        expect(preparing.pollUnsafe()).toBeUndefined();
+        descriptorRelease.resolve(
+          Response.json({
+            ...DESCRIPTOR,
+            orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+          }),
+        );
+        expect(
+          yield* Effect.raceFirst(
+            Effect.promise(() => ticketStarted.promise).pipe(Effect.as("requested")),
+            Fiber.join(preparing).pipe(Effect.as("completed")),
+          ),
+        ).toBe("requested");
+        yield* TestClock.adjust("12 seconds");
+        expect(preparing.pollUnsafe()).toBeUndefined();
+        ticketRelease.resolve(websocketTicket("cellular-ticket"));
+        const [prepared] = yield* Fiber.join(preparing);
+        expect(prepared).toMatchObject({
+          _tag: "Success",
+          success: {
+            environmentId: ENVIRONMENT_ID,
+            httpBaseUrl: "http://127.0.0.1:3781",
+            socketUrl: expect.stringContaining("wsTicket=cellular-ticket"),
+          },
+        });
+      }),
+  );
+
   it.effect("prepares a cold direct bearer connection with one descriptor request", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({

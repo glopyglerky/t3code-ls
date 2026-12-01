@@ -131,6 +131,19 @@ const LAN_ENTRY: ConnectionCatalogEntry = {
   enabled: true,
 };
 
+const FORWARDED_ENTRY: ConnectionCatalogEntry = {
+  ...LAN_ENTRY,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: LAN_TARGET.connectionId,
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "http://127.0.0.1:3781/",
+      wsBaseUrl: "ws://127.0.0.1:3781/",
+    }),
+  ),
+};
+
 const PROBE_CAPABLE_CONFIG = {
   environment: { capabilities: { connectionProbe: true } },
 } as ServerConfig;
@@ -343,6 +356,59 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
 });
 
 describe("EnvironmentSupervisor", () => {
+  it.effect("cellular remote recovers within five seconds after repeated failures without a wakeup", () =>
+    Effect.gen(function* () {
+      let recovered = false;
+      const harness = yield* makeHarness({
+        prepare: (_attempt, target) =>
+          recovered ? Effect.succeed(preparedFor(target)) : Effect.fail(transient()),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(FORWARDED_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      for (let attempt = 1; attempt <= 8; attempt++) {
+        const waiting = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "backoff" && state.attempt === attempt,
+        );
+        yield* TestClock.adjust((waiting.retryAt ?? 0) - (yield* Clock.currentTimeMillis));
+      }
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "backoff" && state.attempt === 9,
+      );
+      recovered = true;
+      yield* TestClock.adjust("5 seconds");
+
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
+      });
+      expect(yield* Ref.get(harness.prepareCount)).toBe(10);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("cellular remote allows a saved loopback forward to finish slow setup", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        prepare: (_attempt, target) =>
+          Effect.sleep("25 seconds").pipe(Effect.as(preparedFor(target))),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(FORWARDED_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(supervisor.state, (state) => state.phase === "connecting");
+      yield* TestClock.adjust("25 seconds");
+
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
+      });
+      expect(yield* Ref.get(harness.prepareCount)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("does not attempt a connection until it is desired", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -1326,6 +1392,33 @@ describe("EnvironmentSupervisor", () => {
       });
       return { ...harness, hostChecks };
     });
+
+  it.effect.each([
+    "application-active-probe",
+    "application-active-long",
+    "network-changed",
+  ] as const)(
+    "cellular remote keeps a paused socket when a fresh request answers during %s",
+    (wakeup) =>
+      Effect.gen(function* () {
+        const harness = yield* makeSilentSocketHarness({
+          probe: (attempt) => (attempt === 1 ? Effect.sleep("20 seconds") : Effect.void),
+          checkHost: () => "answered",
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(FORWARDED_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+        yield* harness.wake(wakeup);
+        yield* TestClock.adjust("25 seconds");
+
+        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
 
   it.effect.each(["application-active-probe", "application-active-long"] as const)(
     "replaces a LAN socket that stays silent while its host answers afresh (%s)",
