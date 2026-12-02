@@ -114,6 +114,15 @@ const STAGE_PACKAGE_EXTENSIONS = {
   "@electron-webauthn/macos": { peerDependenciesMeta: { typescript: { optional: true } } },
 } as const;
 
+// The isolated preview reuses qualified bundles, so staging must retain their dependency versions.
+const LOCAL_PREVIEW_STAGE_OVERRIDES = {
+  "@electron-webauthn/types": "1.3.1",
+  koffi: "3.3.6",
+  "@electron-internal/extract-zip": "1.0.5",
+  "graceful-fs": "4.2.11",
+  semver: "7.8.5",
+} as const;
+
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("..", import.meta.url))),
 );
@@ -1606,11 +1615,16 @@ const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinari
 export function createStageWorkspaceConfig(input: {
   readonly platform: typeof BuildPlatform.Type;
   readonly arch: typeof BuildArch.Type;
+  readonly appVersion?: string;
   readonly allowBuilds?: Record<string, boolean>;
   readonly patchedDependencies?: Record<string, string>;
   readonly overrides?: Record<string, string>;
 }): StageWorkspaceConfig {
-  const { platform, arch, allowBuilds, patchedDependencies, overrides } = input;
+  const { platform, arch, appVersion, allowBuilds, patchedDependencies, overrides } = input;
+  const stageOverrides =
+    appVersion !== undefined && isLocalDesktopPreviewVersion(appVersion)
+      ? { ...overrides, ...LOCAL_PREVIEW_STAGE_OVERRIDES }
+      : overrides;
   const hostOs = platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux";
   const hostCpu = arch === "universal" ? ["arm64", "x64"] : [arch];
   // Linux AppImages require glibc native optional dependencies; tell pnpm explicitly.
@@ -1632,7 +1646,9 @@ export function createStageWorkspaceConfig(input: {
     ...(patchedDependencies && Object.keys(patchedDependencies).length > 0
       ? { patchedDependencies }
       : {}),
-    ...(overrides && Object.keys(overrides).length > 0 ? { overrides } : {}),
+    ...(stageOverrides && Object.keys(stageOverrides).length > 0
+      ? { overrides: stageOverrides }
+      : {}),
     packageExtensions: STAGE_PACKAGE_EXTENSIONS,
   };
 }
@@ -4087,6 +4103,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const stageWorkspaceConfig = createStageWorkspaceConfig({
     platform: options.platform,
     arch: options.arch,
+    appVersion,
     allowBuilds: workspaceAllowBuilds,
     patchedDependencies: stagePatchedDependencies,
     overrides: resolvedOverrides,

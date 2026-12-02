@@ -31,6 +31,7 @@ import {
   parseWslRuntimeArchiveMembers,
   readWorkspaceConfig,
   createBuildConfig,
+  createStageWorkspaceConfig,
   DESKTOP_FILE_EXCLUSIONS,
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
@@ -247,6 +248,37 @@ const makePackagedAppFixture = Effect.fn("test.makePackagedAppFixture")(function
 });
 
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+  it("pins local preview staging to the qualified dependency versions", () => {
+    const overrides = { undici: "8.12.4", koffi: "^3.3.6" };
+    const preview = createStageWorkspaceConfig({
+      platform: "mac",
+      arch: "arm64",
+      appVersion: "0.1.14-local-preview.20261201.5465001",
+      overrides,
+    });
+
+    assert.deepStrictEqual(preview.overrides, {
+      undici: "8.12.4",
+      "@electron-webauthn/types": "1.3.1",
+      koffi: "3.3.6",
+      "@electron-internal/extract-zip": "1.0.5",
+      "graceful-fs": "4.2.11",
+      semver: "7.8.5",
+    });
+    for (const appVersion of [undefined, "0.1.14", "0.1.14-nightly.20261130.5465001"]) {
+      assert.deepStrictEqual(
+        createStageWorkspaceConfig({
+          platform: "mac",
+          arch: "arm64",
+          ...(appVersion === undefined ? {} : { appVersion }),
+          overrides,
+        }).overrides,
+        overrides,
+      );
+    }
+    assert.deepStrictEqual(overrides, { undici: "8.12.4", koffi: "^3.3.6" });
+  });
+
   it.effect("rejects overlapping builds from another process until restoration finishes", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
