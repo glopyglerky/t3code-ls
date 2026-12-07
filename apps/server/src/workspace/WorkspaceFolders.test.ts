@@ -316,6 +316,61 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 
+  it.effect("does not probe external link destinations during automatic discovery", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* makeTempDir;
+      const root = path.join(tmp, "project");
+      const outside = path.join(tmp, "outside");
+      const internal = path.join(root, ".repos", "repo");
+      yield* fs.makeDirectory(path.join(internal, ".git"), { recursive: true });
+      yield* fs.makeDirectory(path.join(outside, "child", ".git"), { recursive: true });
+      yield* fs.makeDirectory(path.join(root, "wrapper"), { recursive: true });
+      const externalLinks = [path.join(root, "output"), path.join(root, "wrapper", "linked")];
+      for (const link of externalLinks) yield* fs.symlink(outside, link);
+      yield* fs.symlink(internal, path.join(root, "local"));
+      yield* fs.writeFileString(
+        path.join(root, "project.code-workspace"),
+        JSON.stringify({ folders: [{ path: "../outside/child" }, { path: "output/child" }] }),
+      );
+
+      const forbidden: Array<string> = [];
+      const traced = new Proxy(
+        { ...fs },
+        {
+          get(target, method, receiver) {
+            const fn = Reflect.get(target, method, receiver);
+            if (typeof fn !== "function") return fn;
+            return (...args: Array<unknown>) => {
+              const file = args[0];
+              if (
+                typeof file === "string" &&
+                (file === outside ||
+                  file.startsWith(outside + path.sep) ||
+                  externalLinks.some(
+                    (link) =>
+                      file.startsWith(link + path.sep) ||
+                      (file === link && method !== "lstat" && method !== "readLink"),
+                  ))
+              )
+                forbidden.push(`${String(method)} ${file}`);
+              return fn(...args);
+            };
+          },
+        },
+      );
+      const found = yield* WorkspaceFolders.discoverFolders(root).pipe(
+        Effect.provideService(FileSystem.FileSystem, traced),
+      );
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(root, "local")],
+      );
+      assert.deepEqual(forbidden, []);
+    }),
+  );
+
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "skips a FIFO t3.json or .gitmodules instead of blocking discovery",
     () =>

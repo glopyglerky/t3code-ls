@@ -232,12 +232,67 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
   });
 });
 
+// For automatic discovery, inspect links one component at a time. Calling realPath on an
+// external link first can already block on a removable volume or an unavailable mount.
+const projectEntryType = Effect.fnUntraced(function* (
+  root: string,
+  realRoot: string,
+  candidate: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const within = (absolute: string) => {
+    const value = path.sep === "\\" ? absolute.replaceAll("/", path.sep) : absolute;
+    for (const base of [root, realRoot]) {
+      const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+      if (value === base) return [];
+      if (value.startsWith(prefix)) return value.slice(prefix.length).split(path.sep);
+    }
+    return null;
+  };
+  const parts = within(candidate);
+  if (parts === null) return null;
+  let current = realRoot;
+  let links = 0;
+  while (parts.length > 0) {
+    const name = parts.shift()!;
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      if (current === realRoot) return null;
+      current = path.dirname(current);
+      continue;
+    }
+    const child = path.join(current, name);
+    const info = yield* fs.lstat(child).pipe(Effect.option);
+    if (Option.isNone(info)) return null;
+    if (info.value.type === "SymbolicLink") {
+      if (++links > 40) return null;
+      const link = yield* fs.readLink(child).pipe(Effect.option);
+      if (Option.isNone(link)) return null;
+      if (path.isAbsolute(link.value)) {
+        const target = within(link.value);
+        if (target === null) return null;
+        current = realRoot;
+        parts.unshift(...target);
+      } else {
+        const target = path.sep === "\\" ? link.value.replaceAll("/", path.sep) : link.value;
+        parts.unshift(...target.split(path.sep));
+      }
+    } else {
+      if (parts.length === 0) return info.value.type;
+      if (info.value.type !== "Directory") return null;
+      current = child;
+    }
+  }
+  return "Directory" as const;
+});
+
 /**
  * Finds the repositories under `workspaceRoot` and the folders its `.code-workspace` file lists.
  */
 const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   input: WorkspaceScanFoldersInput,
-  limit: number = PROJECT_TRACKED_FOLDERS_MAX,
+  mode: "manual" | "automatic" = "manual",
 ): Effect.fn.Return<
   WorkspaceScanFoldersResult,
   WorkspaceFoldersError,
@@ -249,6 +304,13 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const root = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
   );
+  const realRoot = yield* realPath(root);
+  const canInspect = (target: string, type: FileSystem.File.Type) =>
+    mode === "manual"
+      ? Effect.succeed(true)
+      : projectEntryType(root, realRoot, target).pipe(Effect.map((actual) => actual === type));
+  const repository = (folder: string) =>
+    mode === "manual" ? ownsHistory(folder) : canInspect(path.join(folder, ".git"), "Directory");
   const names = (yield* fileSystem
     .readDirectory(root)
     .pipe(
@@ -260,6 +322,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   let codeWorkspaceFile: string | null = null;
   let listed: ReadonlyArray<{ readonly path: string; readonly name: string }> | null = null;
   for (const name of names.filter((name) => name.endsWith(CODE_WORKSPACE_EXTENSION))) {
+    if (!(yield* canInspect(path.join(root, name), "File"))) continue;
     listed = yield* readCodeWorkspaceFolders(root, name);
     if (listed !== null) {
       codeWorkspaceFile = name;
@@ -274,9 +337,16 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
     (name) => {
       const folderPath = path.join(root, name);
       return Effect.gen(function* () {
-        if (yield* ownsHistory(folderPath)) return [{ path: folderPath, name: boundedName(name) }];
-        if (yield* exists(path.join(folderPath, ".git"))) return [];
-        const nested = yield* Effect.filter(yield* childFolders(folderPath), ownsHistory, {
+        if (!(yield* canInspect(folderPath, "Directory"))) return [];
+        if (yield* repository(folderPath)) return [{ path: folderPath, name: boundedName(name) }];
+        const marker = path.join(folderPath, ".git");
+        // Even an external or broken .git link marks a checkout boundary.
+        const hasMarker =
+          mode === "manual"
+            ? yield* exists(marker)
+            : yield* fileSystem.lstat(marker).pipe(Effect.isSuccess);
+        if (hasMarker) return [];
+        const nested = yield* Effect.filter(yield* childFolders(folderPath), repository, {
           concurrency: DETECTION_CONCURRENCY,
         });
         return nested.map((nestedPath) => ({
@@ -289,13 +359,23 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   );
   const submodules = new Set(
     parseGitmodulesPaths(
-      yield* readRegularFile(path.join(root, ".gitmodules")).pipe(Effect.orElseSucceed(() => "")),
+      (yield* canInspect(path.join(root, ".gitmodules"), "File"))
+        ? yield* readRegularFile(path.join(root, ".gitmodules")).pipe(
+            Effect.orElseSucceed(() => ""),
+          )
+        : "",
     ),
   );
-  const realRoot = yield* realPath(root);
+  const listedFolders = yield* Effect.filter(
+    listed ?? [],
+    (folder) => (mode === "manual" ? Effect.succeed(true) : repository(folder.path)),
+    {
+      concurrency: DETECTION_CONCURRENCY,
+    },
+  );
   const resolved = yield* Effect.forEach(
     [
-      ...(listed ?? []).map((folder) => ({ ...folder, source: "code-workspace" as const })),
+      ...listedFolders.map((folder) => ({ ...folder, source: "code-workspace" as const })),
       ...children.flat().map((folder) => ({ ...folder, source: "child" as const })),
     ],
     (folder) => realPath(folder.path).pipe(Effect.map((real) => ({ folder, real }))),
@@ -326,9 +406,11 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   );
   return {
     workspaceRoot: root,
-    isGitRepository: yield* exists(path.join(root, ".git")),
+    isGitRepository:
+      mode === "manual" ? yield* exists(path.join(root, ".git")) : yield* repository(root),
     codeWorkspaceFile: codeWorkspaceFile === null ? null : path.join(root, codeWorkspaceFile),
-    folders: folders.flat().slice(0, limit),
+    folders:
+      mode === "manual" ? folders.flat().slice(0, PROJECT_TRACKED_FOLDERS_MAX) : folders.flat(),
   };
 });
 
@@ -353,7 +435,7 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.
-  const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY).pipe(Effect.option);
+  const scan = yield* scanFolders({ workspaceRoot }, "automatic").pipe(Effect.option);
   if (Option.isNone(scan)) return [];
   const realRoot = yield* realPath(root);
   const inside = yield* Effect.filter(

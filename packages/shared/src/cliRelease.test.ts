@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  cliArchiveTarCommand,
+  cliReleaseChannelOf,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
+  it("keeps builds with semantic-version metadata on their release channel", () => {
+    expect(cliReleaseChannelOf("1.2.4-nightly.20260912.7+local.1")).toBe("nightly");
+    expect(cliReleaseChannelOf("1.2.4-preview.20260912.7+local.1")).toBe("preview");
+    expect(cliReleaseChannelOf("1.2.4+local.1")).toBe("stable");
+  });
+
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [
