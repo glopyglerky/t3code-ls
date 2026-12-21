@@ -114,7 +114,11 @@ export default defineConfig({
                   supportsReactCompiler: true,
                 },
               });
-              if (result?.code) return { code: result.code, map: result.map };
+              if (result?.code)
+                return {
+                  code: result.code,
+                  map: result.map == null ? null : JSON.stringify(result.map),
+                };
             },
           },
         ],
