@@ -1,0 +1,373 @@
+diff --git a/apps/server/src/provider/CodexAppServerProcess.ts b/apps/server/src/provider/CodexAppServerProcess.ts
+index 6321b01ba3f06f75cfcf90962d0319d18c9f6d2c..971c63364ddaa232a4d0d975a88d1e77f38bd678 100644
+--- a/apps/server/src/provider/CodexAppServerProcess.ts
++++ b/apps/server/src/provider/CodexAppServerProcess.ts
+@@ -34,9 +34,10 @@ export const selectCodexAppServerCommand = Effect.fn("selectCodexAppServerComman
+     readonly command: string;
+     readonly args: ReadonlyArray<string>;
+     readonly cwd?: string | undefined;
++    readonly versionProbe?: true;
+   }) {
+     const executable = yield* selectCodexAppServerExecutable();
+-    if (executable === undefined) return { command: input.command, args: input.args };
++    if (executable === undefined) return { command: input.command, args: input.args, wrapped: false };
+     if (!NodePath.isAbsolute(executable) || executable.includes("\0")) {
+       return yield* new CodexAppServerProcessConfigurationError({ reason: "invalid-executable" });
+     }
+@@ -45,8 +46,16 @@ export const selectCodexAppServerCommand = Effect.fn("selectCodexAppServerComman
+     }
+ 
+     const cwd = NodePath.resolve(yield* HostProcess.WorkingDirectory, input.cwd ?? ".");
++    if (input.versionProbe) {
++      return {
++        command: executable,
++        wrapped: true,
++        args: ["--inherit-env", "--version-probe", "--program", input.command, "--cwd", cwd],
++      };
++    }
+     return {
+       command: executable,
++      wrapped: true,
+       args: [
+         "--inherit-env",
+         "--inherit-stderr",
+diff --git a/apps/server/src/provider/CodexProvider.ts b/apps/server/src/provider/CodexProvider.ts
+index 97d0c7bdecf4bc32f742210177a70bdcc175402c..569e02474c5831db571fa81ad969dd4e9a00e068 100644
+--- a/apps/server/src/provider/CodexProvider.ts
++++ b/apps/server/src/provider/CodexProvider.ts
+@@ -688,7 +688,7 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
+   );
+   const initialize = yield* client.request("initialize", buildCodexInitializeParams());
+   yield* client.notify("initialized", undefined);
+-  return { client, initialize, pid: child.pid };
++  return { client, initialize, pid: child.pid, wrapped: selectedCommand.wrapped };
+ });
+ 
+ // Codex runs git (ssh for ssh URLs) for plugin marketplaces at launch and exits without waiting
+@@ -696,18 +696,35 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
+ const CODEX_STARTUP_WORK_GRACE = Duration.minutes(1);
+ 
+ const codexProcessGroupIsBusy = Effect.fn("codexProcessGroupIsBusy")(
+-  function* (pid: number) {
++  function* (pid: number, wrapped: boolean) {
+     const { stdout } = yield* spawnAndCollect(
+       "pgrep",
+       ChildProcess.make("pgrep", ["-g", `${pid}`]),
+     );
+-    return stdout.split("\n").some((line) => line.trim() !== "" && Number(line) !== pid);
++    const members = stdout
++      .trim()
++      .split(/\s+/)
++      .map(Number)
++      .filter((member) => member > 0 && member !== pid);
++    if (!wrapped || members.length !== 1) return members.length > 0;
++    const [member] = members;
++
++    // The native launcher supervises the app-server as its only direct child.
++    // Startup work runs below that child and keeps the same process group.
++    const children = yield* spawnAndCollect(
++      "pgrep",
++      ChildProcess.make("pgrep", ["-P", `${pid}`]),
++    );
++    return !children.stdout.trim().split(/\s+/).some((child) => Number(child) === member);
+   },
+   Effect.orElseSucceed(() => false),
+ );
+ 
+-const stopCodexAfterStartupWork = (pid: number, processScope: Scope.Closeable) =>
+-  codexProcessGroupIsBusy(pid).pipe(
++const stopCodexAfterStartupWork = (
++  launch: { readonly pid: number; readonly wrapped: boolean },
++  processScope: Scope.Closeable,
++) =>
++  codexProcessGroupIsBusy(launch.pid, launch.wrapped).pipe(
+     Effect.repeat({ schedule: Schedule.spaced("500 millis"), while: (busy) => busy }),
+     Effect.timeoutOption(CODEX_STARTUP_WORK_GRACE),
+     Effect.ensuring(Scope.close(processScope, Exit.void)),
+@@ -749,19 +766,19 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
+   const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+   const processScope = yield* Scope.make();
+-  let pid: number | undefined;
++  let launch: { readonly pid: number; readonly wrapped: boolean } | undefined;
+   // Returning the snapshot must not wait for Codex's own startup work.
+   yield* Effect.addFinalizer(() =>
+-    pid === undefined
++    launch === undefined
+       ? Scope.close(processScope, Exit.void)
+-      : stopCodexAfterStartupWork(pid, processScope).pipe(
++      : stopCodexAfterStartupWork(launch, processScope).pipe(
+           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+           Effect.forkDetach,
+           Effect.asVoid,
+         ),
+   );
+   const opened = yield* withCodexAppServerClient(input).pipe(Scope.provide(processScope));
+-  pid = opened.pid;
++  launch = opened;
+   const { client, initialize } = opened;
+ 
+   const versionMatch = initialize.userAgent.match(/\/([^\s]+)/);
+@@ -851,9 +868,15 @@ const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
+       env: environment,
+       extendEnv: true,
+     });
++    const launch = yield* selectCodexAppServerCommand({
++      command: spawnCommand.command,
++      args: spawnCommand.args,
++      cwd: input.cwd,
++      versionProbe: true,
++    });
+     const result = yield* spawnAndCollect(
+       input.binaryPath,
+-      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
++      ChildProcess.make(launch.command, launch.args, {
+         cwd: input.cwd,
+         env: environment,
+         extendEnv: true,
+@@ -863,7 +886,10 @@ const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
+     );
+     return {
+       version: result.code === 0 ? (CODEX_CLI_VERSION_PATTERN.exec(result.stdout)?.[1] ?? null) : null,
+-      missing: false,
++      missing:
++        launch.wrapped &&
++        result.code === 127 &&
++        result.stderr.trim() === "t3-code-ls-provider: version executable not found",
+     };
+   },
+   (effect, input) =>
+diff --git a/crates/core/src/bin/t3-code-ls-provider.rs b/crates/core/src/bin/t3-code-ls-provider.rs
+index 641109652d10b3afa872af5c310f967e8c0fba66..6273c2637bc74feae002a58c3b7fa20e8625a5eb 100644
+--- a/crates/core/src/bin/t3-code-ls-provider.rs
++++ b/crates/core/src/bin/t3-code-ls-provider.rs
+@@ -1,8 +1,9 @@
+ #[cfg(unix)]
+ mod app {
+     use std::io::{self, BufReader, Write};
+-    use std::os::unix::process::ExitStatusExt;
++    use std::os::unix::process::{CommandExt, ExitStatusExt};
+     use std::path::PathBuf;
++    use std::process::Command;
+     use std::sync::Arc;
+     use std::sync::atomic::{AtomicUsize, Ordering};
+     use std::sync::mpsc::{self, TryRecvError, TrySendError};
+@@ -13,7 +14,7 @@ mod app {
+         is_blank_frame, read_frame,
+     };
+ 
+-    const USAGE: &str = "Usage: t3-code-ls-provider --program PROVIDER --cwd /workspace (--home /isolated/home | --inherit-env) [--inherit-stderr] [--parent-protocol] [--env KEY=VALUE] [--max-frame-bytes N] [--max-pending N] [--queue-size N] [--request-timeout-ms N] -- [provider arguments]\n\nReads and writes Codex app-server JSONL on stdin/stdout. Start Codex with provider argument app-server. By default the program must be absolute and the child receives only the explicit environment and home defaults. --inherit-env preserves the launcher's environment exactly and permits PATH or relative program names; an optional --home overrides HOME only. --inherit-stderr passes the provider's stderr directly to the caller. A request timeout of 0 leaves deadlines to the caller. --parent-protocol delegates pending-request failures and deadlines to the caller, forwards only provider messages, and preserves the provider's exit status.";
++    const USAGE: &str = "Usage: t3-code-ls-provider --program PROVIDER --cwd /workspace (--home /isolated/home | --inherit-env) [--inherit-stderr] [--parent-protocol | --version-probe] [--env KEY=VALUE] [--max-frame-bytes N] [--max-pending N] [--queue-size N] [--request-timeout-ms N] -- [provider arguments]\n\nReads and writes Codex app-server JSONL on stdin/stdout. Start Codex with provider argument app-server. By default the program must be absolute and the child receives only the explicit environment and home defaults. --inherit-env preserves the launcher's environment exactly and permits PATH or relative program names; an optional --home overrides HOME only. --inherit-stderr passes the provider's stderr directly to the caller. A request timeout of 0 leaves deadlines to the caller. --parent-protocol delegates pending-request failures and deadlines to the caller, forwards only provider messages, and preserves the provider's exit status. --version-probe runs only --version through the selected launcher.";
+ 
+     enum Input {
+         Frame(String),
+@@ -24,6 +25,7 @@ mod app {
+     struct Options {
+         process: Config,
+         parent_protocol: bool,
++        version_probe: bool,
+     }
+ 
+     fn exit_code(status: std::process::ExitStatus) -> i32 {
+@@ -52,6 +54,7 @@ mod app {
+         let mut inherit_environment = false;
+         let mut inherit_stderr = false;
+         let mut parent_protocol = false;
++        let mut version_probe = false;
+         let mut request_timeout = None;
+         let mut environment = Vec::new();
+         let mut limits = Limits::default();
+@@ -68,6 +71,11 @@ mod app {
+                 index += 1;
+                 continue;
+             }
++            if key == "--version-probe" {
++                version_probe = true;
++                index += 1;
++                continue;
++            }
+             if key == "--parent-protocol" {
+                 parent_protocol = true;
+                 index += 1;
+@@ -106,6 +114,17 @@ mod app {
+         } else {
+             Vec::new()
+         };
++        if version_probe
++            && (!inherit_environment
++                || parent_protocol
++                || home.is_some()
++                || !environment.is_empty()
++                || !args.is_empty())
++        {
++            return Err(
++                "--version-probe requires --inherit-env and accepts no launch arguments".into(),
++            );
++        }
+         if parent_protocol {
+             if request_timeout.is_some_and(|timeout| !timeout.is_zero()) {
+                 return Err("--parent-protocol cannot use a local request deadline".to_owned());
+@@ -127,14 +146,31 @@ mod app {
+                 limits,
+             },
+             parent_protocol,
++            version_probe,
+         }))
+     }
+ 
++    fn exec_version(config: Config) -> Result<i32, String> {
++        // Replace this launcher so the existing caller owns and can reap the probe.
++        let error = Command::new(config.program)
++            .current_dir(config.cwd)
++            .arg("--version")
++            .exec();
++        if error.kind() == io::ErrorKind::NotFound {
++            eprintln!("t3-code-ls-provider: version executable not found");
++            return Ok(127);
++        }
++        Err(format!("could not run provider --version: {error}"))
++    }
++
+     pub fn run() -> Result<i32, String> {
+         let Some(options) = config()? else {
+             return Ok(0);
+         };
+         let config = options.process;
++        if options.version_probe {
++            return exec_version(config);
++        }
+         let parent_protocol = options.parent_protocol;
+         let interrupted = Arc::new(AtomicUsize::new(0));
+         for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+diff --git a/tools/check-provider-adapter.mjs b/tools/check-provider-adapter.mjs
+index ba367fa5458b37e9bc95cf5609582e7507a8c10c..d1b319fb4364c9fcde666f1f96c4252453800adc 100644
+--- a/tools/check-provider-adapter.mjs
++++ b/tools/check-provider-adapter.mjs
+@@ -56,6 +56,7 @@ await NodeFSP.writeFile(
+   peer,
+   `#!${process.execPath}
+ import { appendFileSync, writeFileSync } from "node:fs";
++import { spawn } from "node:child_process";
+ import { pathToFileURL } from "node:url";
+ writeFileSync(process.env.T3LS_ADAPTER_AUDIT, JSON.stringify({
+   pid: process.pid, ppid: process.ppid, cwd: process.cwd(), argv: process.argv.slice(2),
+@@ -72,6 +73,13 @@ if (process.argv[2] === "--version") {
+ } else if (process.env.T3LS_ADAPTER_MODE === "exit") {
+   process.stderr.write("Error: synthetic Codex startup failure\\n", () => process.exit(7));
+ } else if (["status", "hold"].includes(process.env.T3LS_ADAPTER_MODE)) {
++  if (process.env.T3LS_ADAPTER_STARTUP_DONE) {
++    spawn(process.execPath, [
++      "-e",
++      "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], String(process.ppid)), 900)",
++      process.env.T3LS_ADAPTER_STARTUP_DONE,
++    ], { stdio: "ignore" });
++  }
+   let pending = "";
+   process.stdin.setEncoding("utf8");
+   process.stdin.on("data", (chunk) => {
+@@ -206,12 +214,26 @@ function failure(exit) {
+   return Cause.squash(exit.cause);
+ }
+ 
++function isDead(pid) {
++  try {
++    process.kill(pid, 0);
++    return false;
++  } catch (error) {
++    if (error.code === "ESRCH") return true;
++    throw error;
++  }
++}
++
+ function assertDead(pid) {
+-  NodeAssert.throws(
+-    () => process.kill(pid, 0),
+-    (error) => error.code === "ESRCH",
+-    `Owned process ${pid} survived its Effect scope`,
+-  );
++  NodeAssert.ok(isDead(pid), `Owned process ${pid} survived its Effect scope`);
++}
++
++async function waitForProbeCleanup(pid) {
++  const deadline = performance.now() + 5_000;
++  while (!isDead(pid) && performance.now() < deadline) {
++    await new Promise((resolve) => setTimeout(resolve, 25));
++  }
++  assertDead(pid);
+ }
+ 
+ function assertClosed(observation, audit) {
+@@ -518,9 +540,33 @@ try {
+         NodeAssert.equal(observation.handles.length, 1);
+         const audit = JSON.parse(await NodeFSP.readFile(auditPath, "utf8"));
+         NodeAssert.equal(audit.ppid, observation.handles[0].pid);
++        await waitForProbeCleanup(observation.handles[0].pid);
+         assertClosed(observation, audit);
+       },
+     );
++    await check("native status waits for startup descendants before reaping app-server", async () => {
++      const auditPath = NodePath.join(temporary, `audit-${nextAudit++}`);
++      const startupDone = `${auditPath}-startup-done`;
++      const observation = observe({ selected: executable });
++      const result = value(
++        await run(
++          CodexProvider.checkCodexProviderStatus(
++            settings(),
++            undefined,
++            environment(auditPath, {
++              T3LS_ADAPTER_MODE: "status",
++              T3LS_ADAPTER_STARTUP_DONE: startupDone,
++            }),
++          ),
++          observation,
++        ),
++      );
++      NodeAssert.equal(result.auth.status, "unauthenticated");
++      const audit = JSON.parse(await NodeFSP.readFile(auditPath, "utf8"));
++      await waitForProbeCleanup(audit.ppid);
++      NodeAssert.equal(Number(await NodeFSP.readFile(startupDone, "utf8")), audit.pid);
++      assertClosed(observation, audit);
++    });
+     for (const selection of [
+       {
+         name: "explicit upstream Linux",
+@@ -551,26 +597,25 @@ try {
+               observation,
+             ),
+           );
+-          const originalSelected = selection.selected === undefined;
+           NodeAssert.equal(result.status, "error");
+           NodeAssert.equal(result.installed, true);
+           NodeAssert.match(result.message, /synthetic Codex startup failure/);
+-          NodeAssert.equal(result.version, originalSelected ? "0.159.0" : null);
+-          NodeAssert.equal(observation.handles.length, originalSelected ? 2 : 1);
++          NodeAssert.equal(result.version, "0.159.0");
++          NodeAssert.equal(observation.handles.length, 2);
+           const invocations = (await NodeFSP.readFile(invocationsPath, "utf8"))
+             .trim()
+             .split("\n")
+             .map((line) => JSON.parse(line));
+           NodeAssert.deepEqual(invocations, [
+             ["app-server", "-c", "thread_unload_delay_secs=0", "--fixture", "space argument"],
+-            ...(originalSelected ? [["--version"]] : []),
++            ["--version"],
+           ]);
+           assertClosed(observation, JSON.parse(await NodeFSP.readFile(auditPath, "utf8")));
+         },
+       );
+     }
+     await check(
+-      "configured launcher exit never falls back to original version command",
++      "configured launcher failure does not run the provider directly",
+       async () => {
+         const broken = NodePath.join(temporary, "broken-launcher");
+         await NodeFSP.writeFile(broken, `#!${process.execPath}\nprocess.exit(7);\n`, {
+@@ -585,7 +630,7 @@ try {
+           ),
+         );
+         NodeAssert.equal(result.status, "error");
+-        NodeAssert.equal(observation.handles.length, 1);
++        NodeAssert.equal(observation.handles.length, 2);
+         await NodeAssert.rejects(NodeFSP.readFile(auditPath), (error) => error.code === "ENOENT");
+         assertClosed(observation);
+       },

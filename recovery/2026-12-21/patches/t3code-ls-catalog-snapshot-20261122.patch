@@ -1,0 +1,123 @@
+diff --git a/apps/server/src/persistence/redb_transactions.rs b/apps/server/src/persistence/redb_transactions.rs
+index bc3bb1c89b43ed41128e4be7029b15343a6d2459..b9deda3eacd622124fa4585d12e927b8bd98721f 100644
+--- a/apps/server/src/persistence/redb_transactions.rs
++++ b/apps/server/src/persistence/redb_transactions.rs
+@@ -4,6 +4,7 @@
+ //! Scan cursors order encoded storage keys; they do not imply SQL primary-key ordering.
+ 
+ use std::collections::{BTreeMap, HashSet};
++use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+ use serde::{Deserialize, Serialize};
+@@ -267,7 +268,7 @@ pub(crate) struct ReadSnapshotValidation {
+ 
+ pub(crate) struct Session {
+     pub(crate) transaction: Transaction,
+-    pub(crate) catalog: ApplicationCatalog,
++    pub(crate) catalog: Arc<ApplicationCatalog>,
+     pub(crate) read_snapshot_validation: Option<ReadSnapshotValidation>,
+     touched: Instant,
+     savepoints: Vec<Savepoint>,
+@@ -280,6 +281,7 @@ pub(crate) struct Session {
+ pub struct ApplicationTransactions {
+     store: Store,
+     sessions: BTreeMap<String, Session>,
++    validated_catalog: Option<(Vec<u8>, Arc<ApplicationCatalog>)>,
+ }
+ 
+ impl ApplicationTransactions {
+@@ -287,6 +289,7 @@ impl ApplicationTransactions {
+         Self {
+             store,
+             sessions: BTreeMap::new(),
++            validated_catalog: None,
+         }
+     }
+ 
+@@ -378,11 +381,19 @@ impl ApplicationTransactions {
+             .get(&schema_key())
+             .await?
+             .ok_or_else(|| invalid("application schema is not initialized"))?;
++        let catalog = match &self.validated_catalog {
++            Some((validated_bytes, catalog)) if validated_bytes == &bytes => Arc::clone(catalog),
++            _ => {
++                let catalog = Arc::new(decode_catalog(&bytes)?);
++                self.validated_catalog = Some((bytes, Arc::clone(&catalog)));
++                catalog
++            }
++        };
+         self.sessions.insert(
+             transaction_id.into(),
+             Session {
+                 transaction,
+-                catalog: decode_catalog(&bytes)?,
++                catalog,
+                 read_snapshot_validation: matches!(mode, ApplicationTransactionMode::Read)
+                     .then(ReadSnapshotValidation::default),
+                 touched: Instant::now(),
+diff --git a/apps/server/src/persistence/redb_transactions_tests.rs b/apps/server/src/persistence/redb_transactions_tests.rs
+index 75229d70376127a5587539185f95bb03b83f357f..6e5c232a440130eac6c35683762d278730e9a187 100644
+--- a/apps/server/src/persistence/redb_transactions_tests.rs
++++ b/apps/server/src/persistence/redb_transactions_tests.rs
+@@ -76,6 +76,60 @@ async fn application_schema_is_explicit_idempotent_and_immutable() {
+     ));
+ }
+ 
++#[tokio::test]
++async fn parsed_catalog_reuse_keeps_snapshot_generation_and_rejects_damaged_bytes() {
++    let fixture = TestFixture::start().await;
++    let store = fixture.initialize().await;
++    let mut transactions = initialized(&store).await;
++    for id in ["original", "unchanged"] {
++        transactions
++            .begin_mode(id, ApplicationTransactionMode::Read, None)
++            .await
++            .unwrap();
++    }
++    let original = Arc::clone(&transactions.sessions["original"].catalog);
++    assert!(Arc::ptr_eq(
++        &original,
++        &transactions.sessions["unchanged"].catalog
++    ));
++
++    let mut replacement = schema();
++    replacement.tables[0].columns.push("new_column".into());
++    let replacement = ApplicationCatalog {
++        schema: replacement,
++        generation: "a".repeat(64),
++    };
++    let mut writer = store.db.begin().await.unwrap();
++    writer
++        .put(schema_key(), encode_catalog(&replacement).unwrap())
++        .await
++        .unwrap();
++    writer.commit().await.unwrap();
++    transactions
++        .begin_mode("replaced", ApplicationTransactionMode::Read, None)
++        .await
++        .unwrap();
++    assert_eq!(&*transactions.sessions["replaced"].catalog, &replacement);
++    assert_eq!(
++        transactions.sessions["original"].catalog.generation,
++        "native"
++    );
++
++    let mut writer = store.db.begin().await.unwrap();
++    writer
++        .put(schema_key(), b"malformed".to_vec())
++        .await
++        .unwrap();
++    writer.commit().await.unwrap();
++    assert!(matches!(
++        transactions
++            .begin_mode("damaged", ApplicationTransactionMode::Read, None)
++            .await,
++        Err(Error::IncompatibleStore)
++    ));
++    assert_eq!(&*transactions.sessions["replaced"].catalog, &replacement);
++}
++
+ #[tokio::test]
+ async fn rows_commit_atomically_with_snapshot_isolation_and_restart() {
+     let fixture = TestFixture::start().await;

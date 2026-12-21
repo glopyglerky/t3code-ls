@@ -1,0 +1,167 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 336177a3dd46904af8c4f27f36857a342ce3e327..2ec103c305c7db70cc3885245e019d1a2e8de49e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2162,7 +2162,6 @@ dependencies = [
+ [[package]]
+ name = "redb"
+ version = "4.5.0"
+-source = "git+https://github.com/glopyglerky/omdb?rev=b2ff031398b1f0a793a352db7a699575b5d4d3d4#b2ff031398b1f0a793a352db7a699575b5d4d3d4"
+ dependencies = [
+  "libc",
+ ]
+diff --git a/apps/server/src/orchestration-v2/NativeProjectionShellRows.ts b/apps/server/src/orchestration-v2/NativeProjectionShellRows.ts
+index 8f271d909421313dec381e5aa138519611c9b792..b0e4ca5e72f486c9e03837386a977ce020e65cab 100644
+--- a/apps/server/src/orchestration-v2/NativeProjectionShellRows.ts
++++ b/apps/server/src/orchestration-v2/NativeProjectionShellRows.ts
+@@ -91,6 +91,7 @@ const makeRows = Effect.gen(function* () {
+     client.request("application_projections_shell", { query }, schema);
+   return {
+     withReadTransaction: client.withReadTransaction,
++    snapshotIdentity: request({ kind: "snapshot_identity" }, Nullable),
+     selectShellThreadRows: (threadId, options) =>
+       request(
+         {
+diff --git a/apps/server/src/orchestration-v2/ProjectionShellRows.ts b/apps/server/src/orchestration-v2/ProjectionShellRows.ts
+index 2deb83649ef581b8a04a0b385bd11ecd2e9aeda1..bd040ebda7cd30c9dc1aab3fe5c4dea1ba086748 100644
+--- a/apps/server/src/orchestration-v2/ProjectionShellRows.ts
++++ b/apps/server/src/orchestration-v2/ProjectionShellRows.ts
+@@ -53,6 +53,7 @@ export interface ActiveThreadListRow {
+ /** Purpose-specific shell queries; never a SQL string or full-store snapshot boundary. */
+ export interface ProjectionShellRows {
+   readonly withReadTransaction: PersistenceTransactionsShape["withReadTransaction"];
++  readonly snapshotIdentity?: Read<string | null>;
+   readonly selectShellThreadRows: (
+     threadId?: ThreadId,
+     options?: ShellSnapshotOptions & {
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index c1e7ff79153f755471661608aef3ed4dd91072db..54f7858c47cfec4aa99a888ff3af0f85575e682f 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -4082,10 +4082,38 @@ export function makeProjectionShells(reader: ProjectionShellRows) {
+     Effect.mapError(shellSnapshotReadError),
+   );
+ 
+-  const getShellSnapshot: ProjectionStoreV2Shape["getShellSnapshot"] = (options) =>
+-    reader
+-      .withReadTransaction(readShellSnapshotRows(options))
+-      .pipe(Effect.mapError(shellSnapshotReadError), Effect.flatMap(decodeShellSnapshot));
++  type ShellRows = Effect.Success<ReturnType<typeof readShellSnapshotRows>>;
++  let activeShellRows: { readonly identity: string; readonly rows: ShellRows } | undefined;
++
++  const getShellSnapshot: ProjectionStoreV2Shape["getShellSnapshot"] = Effect.fn(
++    "ProjectionStore.getShellSnapshot",
++  )(function* (options) {
++    const readIdentity =
++      options?.location === "active" && Object.keys(options).length === 1
++        ? reader.snapshotIdentity
++        : undefined;
++    const { identity, rows, cacheHit } = yield* reader
++      .withReadTransaction(
++        Effect.gen(function* () {
++          const identity = readIdentity === undefined ? null : yield* readIdentity;
++          const cached = activeShellRows;
++          if (identity !== null && cached?.identity === identity) {
++            return { identity, rows: cached.rows, cacheHit: true };
++          }
++          return { identity, rows: yield* readShellSnapshotRows(options), cacheHit: false };
++        }),
++      )
++      .pipe(Effect.mapError(shellSnapshotReadError));
++    const snapshot = yield* decodeShellSnapshot(rows);
++    if (identity !== null && !cacheHit) {
++      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(rows).pipe(
++        Effect.orElseSucceed(() => null),
++      );
++      activeShellRows =
++        encoded !== null && encoded.length <= 1024 * 1024 ? { identity, rows } : undefined;
++    }
++    return snapshot;
++  });
+ 
+   const listActiveSubagentThreadIds = Effect.fn("ProjectionStore.listActiveSubagentThreadIds")(
+     function* () {
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index a559a2c4134d9dee8b24d46141e511f0739308c1..aa73651b81d7e220fb6193084b227196028823d9 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -29,6 +29,7 @@ pub struct SettledCursor {
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+ #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+ pub enum ProjectionShellQuery {
++    SnapshotIdentity {},
+     Threads {
+         thread_id: Option<String>,
+         options: Option<ShellOptions>,
+@@ -1029,6 +1030,14 @@ async fn pending_items(
+ async fn query(session: &mut Session, input: ProjectionShellQuery) -> Result<Value> {
+     read_index::ensure_ready(session).await?;
+     match input {
++        ProjectionShellQuery::SnapshotIdentity {} => Ok(json!(
++            session.transaction.immutable_identity().map(|(version, root)| {
++                match root {
++                    Some(root) => format!("{version}:{root:032x}"),
++                    None => version.to_string(),
++                }
++            })
++        )),
+         ProjectionShellQuery::Threads{thread_id,options}=>{let mut result=Vec::new();for thread in shell_threads(session,thread_id.as_deref(),&options.unwrap_or_default()).await?{result.push(shell_thread(session,&thread).await?);}Ok(json!(result))}
+         ProjectionShellQuery::Runs{thread_ids}=>{let mut result=Vec::new();for run in selected(session,RUNS,thread_ids.as_deref()).await?{result.push(json!({"thread_id":run.col("thread_id"),"run_id":run.col("run_id"),"ordinal":run.number("ordinal")?,"rolled_back_at":if run.col("status")==Some("rolled_back"){opt_col(Some(&run),"completed_at")}else{Value::Null}}));}Ok(json!(result))}
+         ProjectionShellQuery::RunItemCounts{thread_ids}=>item_counts(session,&thread_ids,true).await,
+diff --git a/crates/storage/Cargo.toml b/crates/storage/Cargo.toml
+index 8050b400b55b0396e204aa09a751043684f59e45..44cdf263fc82c1f8ea83fc5c832248f2154248fb 100644
+--- a/crates/storage/Cargo.toml
++++ b/crates/storage/Cargo.toml
+@@ -10,7 +10,7 @@ publish.workspace = true
+ regex = "=1.13.1"
+ # omdb retains redb's package name and on-disk compatibility. Pin the fork to an
+ # immutable revision; never silently resolve the upstream crates.io package.
+-redb = { version = "=4.5.0", git = "https://github.com/glopyglerky/omdb", rev = "b2ff031398b1f0a793a352db7a699575b5d4d3d4" }
++redb = { version = "=4.5.0", path = "../../../omdb-t3-snapshot-identity-20261122" }
+ same-file = "=1.0.6"
+ serde = { version = "=1.0.229", features = ["derive"] }
+ serde_json = "=1.0.154"
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..da3ca1050a516271a5d8a393049f7b564d082afb 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -911,6 +911,10 @@ pub(crate) struct TransactionCheckpoint {
+ }
+ 
+ impl Transaction {
++    pub(crate) fn immutable_identity(&self) -> Option<(u64, Option<u128>)> {
++        self.read_only.then(|| self.snapshot.snapshot_identity())
++    }
++
+     pub(crate) fn is_active(&self) -> bool {
+         self.reserved.as_ref().is_none_or(|reserved| {
+             !reserved
+diff --git a/tools/check-redb-projection-shells.mjs b/tools/check-redb-projection-shells.mjs
+index 47e5c8092d24ac7f826aa4a39457dec6546d984a..a956ba34901ea1e453e0fddee41a2c973503ba17 100644
+--- a/tools/check-redb-projection-shells.mjs
++++ b/tools/check-redb-projection-shells.mjs
+@@ -885,17 +885,24 @@ const exercise = Effect.fn("checkRedbProjectionShells.exercise")(function* ({
+   NodeAssert.ok(!result.afterSourceDelete.threads.some((thread) => thread.id === "thread:main"));
+   const countBeforeRollback = yield* store.countThreads();
+   const before = normalized(yield* store.getShellSnapshot());
++  const activeOptions = { location: "active" };
++  const activeBefore = normalized(yield* store.getShellSnapshot(activeOptions));
++  NodeAssert.deepEqual(normalized(yield* store.getShellSnapshot(activeOptions)), activeBefore);
+   yield* failed(
+     transaction(
+       Effect.gen(function* () {
+         yield* apply(threadEvent("thread:discarded"));
+         NodeAssert.equal(yield* store.countThreads(), countBeforeRollback + 1);
+         NodeAssert.ok((yield* store.getThreadShell("thread:discarded")) !== null);
++        NodeAssert.ok(
++          shellIds(yield* store.getShellSnapshot(activeOptions)).includes("thread:discarded"),
++        );
+         return yield* Effect.fail("rollback shell rows");
+       }),
+     ),
+   );
+   NodeAssert.deepEqual(normalized(yield* store.getShellSnapshot()), before);
++  NodeAssert.deepEqual(normalized(yield* store.getShellSnapshot(activeOptions)), activeBefore);
+   result.final = before;
+   return normalized(result);
+ });

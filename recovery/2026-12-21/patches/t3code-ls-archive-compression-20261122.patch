@@ -1,0 +1,214 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index a662b9dc2525d5fb1845c3887019d6da7740c96b..af4e8d8276081e43fd80c43a783c2993e9303bcb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1519,6 +1519,12 @@ version = "0.1.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+ 
++[[package]]
++name = "lz4_flex"
++version = "0.14.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
++
+ [[package]]
+ name = "mac-addr"
+ version = "0.3.0"
+@@ -2870,6 +2876,7 @@ dependencies = [
+ name = "t3-code-ls-storage"
+ version = "0.1.0"
+ dependencies = [
++ "lz4_flex",
+  "getrandom 0.4.3",
+  "redb",
+  "regex",
+diff --git a/crates/storage/Cargo.toml b/crates/storage/Cargo.toml
+index 8050b400b55b0396e204aa09a751043684f59e45..21fc4a02f58d64ffc86095f65a5b6bf2ab37e9ad 100644
+--- a/crates/storage/Cargo.toml
++++ b/crates/storage/Cargo.toml
+@@ -7,6 +7,7 @@ license.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
++lz4_flex = { version = "=0.14.2", default-features = false, features = ["alloc", "checked-decode", "safe-decode", "safe-encode"] }
+ regex = "=1.13.1"
+ # omdb retains redb's package name and on-disk compatibility. Pin the fork to an
+ # immutable revision; never silently resolve the upstream crates.io package.
+diff --git a/crates/storage/src/sqlite_import.rs b/crates/storage/src/sqlite_import.rs
+index d2cabe0ca8b2ce650eb957676134fa458d82889e..98df9d4fd279fbc6820cc99a1a6b8f2eb54f4a2e 100644
+--- a/crates/storage/src/sqlite_import.rs
++++ b/crates/storage/src/sqlite_import.rs
+@@ -84,6 +84,44 @@ pub(crate) struct ChunkRef {
+     byte_count: u64,
+ }
+ 
++impl ChunkRef {
++    fn uses_compression(&self, witness: &[u8]) -> Result<bool> {
++        let size = self.byte_count.to_be_bytes();
++        if witness == size {
++            return Ok(false);
++        }
++        if witness.split_first() == Some((&1, size.as_slice())) {
++            return Ok(true);
++        }
++        Err(Error::IncompatibleStore)
++    }
++
++    fn decode(&self, payload: Vec<u8>, witness: &[u8]) -> Result<Vec<u8>> {
++        let size = usize::try_from(self.byte_count).map_err(|_| Error::IncompatibleStore)?;
++        if size == 0 || size > CHUNK_BYTES {
++            return Err(Error::IncompatibleStore);
++        }
++        let payload = if self.uses_compression(witness)? {
++            if payload.len() >= size {
++                return Err(Error::IncompatibleStore);
++            }
++            let mut decoded = vec![0; size];
++            let written = lz4_flex::block::decompress_into(&payload, &mut decoded)
++                .map_err(|_| Error::IncompatibleStore)?;
++            if written != size {
++                return Err(Error::IncompatibleStore);
++            }
++            decoded
++        } else {
++            payload
++        };
++        if payload.len() != size || hash(&payload) != self.sha256 {
++            return Err(Error::IncompatibleStore);
++        }
++        Ok(payload)
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub(crate) struct ArchiveRecord {
+@@ -1158,8 +1196,19 @@ impl Store {
+         {
+             return invalid("archive chunk exceeds transaction budget");
+         }
++        let compressed = lz4_flex::block::compress(payload.as_bytes());
++        let mut witness = Vec::new();
++        let encoded = if compressed.len() < payload.len() {
++            witness.push(1);
++            compressed.as_slice()
++        } else {
++            payload.as_bytes()
++        };
++        witness.extend_from_slice(&chunk.byte_count.to_be_bytes());
+         for attempt in 0..3 {
+-            let result = self.stage_archive_chunk(&chunk, payload).await;
++            let result = self
++                .stage_archive_chunk(&chunk, payload.as_bytes(), encoded, &witness)
++                .await;
+             match result {
+                 Err(Error::TransactionConflict | Error::DuplicateRecord) if attempt < 2 => continue,
+                 Err(error) => return Err(error),
+@@ -1172,34 +1221,36 @@ impl Store {
+ 
+     pub(crate) async fn read_archive_chunk(&self, chunk: &ChunkRef) -> Result<Vec<u8>> {
+         let witness_key = store_key(&format!("archive/chunk-meta/{}", chunk.sha256));
+-        let witness = self.db.read(&witness_key).await?;
+-        if witness.as_deref() != Some(chunk.byte_count.to_be_bytes().as_slice()) {
+-            return Err(Error::IncompatibleStore);
+-        }
++        let witness = self
++            .db
++            .read(&witness_key)
++            .await?
++            .ok_or(Error::IncompatibleStore)?;
+         let payload_key = store_key(&format!("archive/chunk/{}", chunk.sha256));
+         let payload = self
+             .db
+             .read(&payload_key)
+             .await?
+             .ok_or(Error::IncompatibleStore)?;
+-        if payload.len() as u64 != chunk.byte_count || hash(&payload) != chunk.sha256 {
+-            return Err(Error::IncompatibleStore);
+-        }
+-        Ok(payload)
++        chunk.decode(payload, &witness)
+     }
+ 
+-    async fn stage_archive_chunk(&self, chunk: &ChunkRef, payload: &str) -> Result<()> {
++    async fn stage_archive_chunk(
++        &self,
++        chunk: &ChunkRef,
++        payload: &[u8],
++        encoded: &[u8],
++        witness: &[u8],
++    ) -> Result<()> {
+         let payload_key = store_key(&format!("archive/chunk/{}", chunk.sha256));
+         let witness_key = store_key(&format!("archive/chunk-meta/{}", chunk.sha256));
+-        let witness = chunk.byte_count.to_be_bytes().to_vec();
+         let mut tx = self.db.begin().await?;
+         let result = async {
+             let stored_payload = tx.get(&payload_key).await?;
+             let stored_witness = tx.get(&witness_key).await?;
+             if let Some(stored_payload) = stored_payload {
+-                if stored_payload != payload.as_bytes()
+-                    || stored_witness.as_deref() != Some(witness.as_slice())
+-                {
++                let witness = stored_witness.as_deref().ok_or(Error::IncompatibleStore)?;
++                if chunk.decode(stored_payload, witness)? != payload {
+                     return Err(Error::IncompatibleStore);
+                 }
+                 return Ok(false);
+@@ -1207,8 +1258,8 @@ impl Store {
+             if stored_witness.is_some() {
+                 return Err(Error::IncompatibleStore);
+             }
+-            tx.insert(payload_key, payload.as_bytes().to_vec()).await?;
+-            tx.insert(witness_key, witness).await?;
++            tx.insert(payload_key, encoded.to_vec()).await?;
++            tx.insert(witness_key, witness.to_vec()).await?;
+             Ok(true)
+         }
+         .await;
+@@ -1246,11 +1297,11 @@ impl Store {
+             // Immutable witnesses are committed with their payloads; publication need not reread the full archive.
+             for chunk in &record.chunks {
+                 let witness_key = store_key(&format!("archive/chunk-meta/{}", chunk.sha256));
+-                if tx.get(&witness_key).await?.as_deref()
+-                    != Some(chunk.byte_count.to_be_bytes().as_slice())
+-                {
+-                    return Err(Error::IncompatibleStore);
+-                }
++                let witness = tx
++                    .get(&witness_key)
++                    .await?
++                    .ok_or(Error::IncompatibleStore)?;
++                chunk.uses_compression(&witness)?;
+             }
+             tx.insert(ready_key, record_json.into_bytes()).await?;
+             Ok(false)
+@@ -1313,6 +1364,28 @@ mod tests {
+         bytes
+     }
+ 
++    #[test]
++    fn archive_witness_validates_legacy_and_bounded_compressed_bytes() {
++        let raw = "repeated archive text 🧰\n".repeat(256).into_bytes();
++        let chunk = ChunkRef {
++            sha256: hash(&raw),
++            byte_count: raw.len() as u64,
++        };
++        let old = chunk.byte_count.to_be_bytes();
++        assert_eq!(chunk.decode(raw.clone(), &old).unwrap(), raw);
++        let mut witness = vec![1];
++        witness.extend_from_slice(&old);
++        let compressed = lz4_flex::block::compress(&raw);
++        assert_eq!(chunk.decode(compressed.clone(), &witness).unwrap(), raw);
++        let mut bad = witness.clone();
++        bad[0] = 2;
++        assert!(chunk.decode(compressed.clone(), &bad).is_err());
++        assert!(chunk.decode(compressed[..1].to_vec(), &witness).is_err());
++        assert!(chunk.decode(raw.clone(), &witness).is_err());
++        let other = lz4_flex::block::compress(&vec![b'x'; raw.len()]);
++        assert!(chunk.decode(other, &witness).is_err());
++    }
++
+     #[test]
+     fn validates_exact_sql_types_and_checksums() {
+         let bytes = fixture(vec![

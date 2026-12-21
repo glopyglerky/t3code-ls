@@ -1,0 +1,60 @@
+diff --git a/crates/storage/src/bin/t3-code-ls-db.rs b/crates/storage/src/bin/t3-code-ls-db.rs
+index de536cda6b4243dd29129e0cf416626931f71f90..4ec5bbcd281524b82fea7a9549c98b26ce5aa8d8 100644
+--- a/crates/storage/src/bin/t3-code-ls-db.rs
++++ b/crates/storage/src/bin/t3-code-ls-db.rs
+@@ -1,4 +1,3 @@
+-use std::collections::HashSet;
+ use std::io::{self, BufRead, Read, Write};
+ use std::path::{Path, PathBuf};
+ 
+@@ -1532,17 +1531,28 @@ async fn evaluate(
+     .map_err(|_| Error::Database("response serialization failed".into()))
+ }
+ 
+-fn unique_keys(value: &core_json::Value) -> bool {
+-    match value {
+-        core_json::Value::Object(entries) => {
+-            let mut names = HashSet::new();
+-            entries
+-                .iter()
+-                .all(|(key, value)| names.insert(key) && unique_keys(value))
++fn request_value(value: core_json::Value) -> Option<Value> {
++    Some(match value {
++        core_json::Value::Null => Value::Null,
++        core_json::Value::Bool(value) => Value::Bool(value),
++        core_json::Value::Number(value) => Value::Number(value.parse().ok()?),
++        core_json::Value::String(value) => Value::String(value),
++        core_json::Value::Array(values) => Value::Array(
++            values
++                .into_iter()
++                .map(request_value)
++                .collect::<Option<_>>()?,
++        ),
++        core_json::Value::Object(fields) => {
++            let mut object = serde_json::Map::new();
++            for (key, value) in fields {
++                if object.insert(key, request_value(value)?).is_some() {
++                    return None;
++                }
++            }
++            Value::Object(object)
+         }
+-        core_json::Value::Array(values) => values.iter().all(unique_keys),
+-        _ => true,
+-    }
++    })
+ }
+ 
+ fn decode_frame(frame: &[u8]) -> Result<Request, Error> {
+@@ -1561,10 +1571,7 @@ fn decode_frame(frame: &[u8]) -> Result<Request, Error> {
+         },
+     )
+     .map_err(|_| malformed())?;
+-    if !unique_keys(&value) {
+-        return Err(malformed());
+-    }
+-    serde_json::from_str(text).map_err(|_| malformed())
++    serde_json::from_value(request_value(value).ok_or_else(malformed)?).map_err(|_| malformed())
+ }
+ 
+ fn error_response(error: &Error) -> Value {

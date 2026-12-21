@@ -1,0 +1,209 @@
+diff --git a/apps/web/scripts/hybrid-client-iroh.ts b/apps/web/scripts/hybrid-client-iroh.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..376d00a7910f2a31995a2c6a68b54fe43fa26aaf
+--- /dev/null
++++ b/apps/web/scripts/hybrid-client-iroh.ts
+@@ -0,0 +1,103 @@
++// @effect-diagnostics nodeBuiltinImport:off - isolated Node acceptance runner owns its processes.
++import * as Assert from "node:assert/strict";
++import * as ChildProcess from "node:child_process";
++import * as NodePath from "node:path";
++import * as Readline from "node:readline";
++
++interface IrohEndpoint {
++  readonly id: string;
++  readonly addrs: ReadonlyArray<{ readonly Ip?: string }>;
++}
++
++export async function startIrohFixture(executable: string, directory: string, target: number) {
++  const children: ChildProcess.ChildProcess[] = [];
++  const stop = async () => {
++    for (const child of children.reverse()) {
++      if (child.exitCode !== null || child.signalCode !== null) continue;
++      const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
++      const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
++      try {
++        child.kill("SIGINT");
++        await closed;
++      } finally {
++        clearTimeout(timer);
++      }
++    }
++  };
++  const identity = (name: string) => NodePath.join(directory, name);
++  const endpointId = (name: string) =>
++    ChildProcess.execFileSync(executable, ["identity", "--identity", identity(name)], {
++      encoding: "utf8",
++      timeout: 5000,
++    }).trim();
++
++  const launch = async <A>(args: readonly string[]): Promise<A> => {
++    const child = ChildProcess.spawn(executable, [...args, "--loopback"], {
++      stdio: ["ignore", "pipe", "ignore"],
++    });
++    children.push(child);
++    const output = Readline.createInterface({ input: child.stdout });
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    try {
++      const line = await new Promise<string>((resolve, reject) => {
++        output.once("line", resolve);
++        child.once("error", reject);
++        child.once("exit", (code) => reject(new Error(`Iroh fixture exited before readiness (${code})`)));
++        timer = setTimeout(() => reject(new Error("Iroh fixture readiness timed out")), 15_000);
++      });
++      return JSON.parse(line) as A;
++    } finally {
++      clearTimeout(timer);
++      output.close();
++    }
++  };
++
++  try {
++    const descriptor = "/.well-known/t3/environment";
++    let targetAddress: string | undefined;
++    for (const ip of ["127.0.0.1", "[::1]"]) {
++      const address = `${ip}:${target}`;
++      const response = await fetch(`http://${address}${descriptor}`, {
++        signal: AbortSignal.timeout(1500),
++      }).catch(() => undefined);
++      if (response?.ok) {
++        await response.body?.cancel();
++        targetAddress = address;
++        break;
++      }
++      await response?.body?.cancel();
++    }
++    Assert.ok(targetAddress, "The development web listener has no reachable loopback address");
++    const peer = endpointId("iroh-client.key");
++    const server = await launch<{ endpoint: IrohEndpoint }>([
++      "serve", "--identity", identity("iroh-server.key"),
++      "--target", targetAddress, "--allow", peer,
++    ]);
++    const addresses = server.endpoint.addrs.flatMap(({ Ip }) => (Ip ? ["--address", Ip] : []));
++    Assert.ok(addresses.length > 0, "Iroh host must publish its loopback address");
++    const forward = (name: string) => launch<{ listen: string }>([
++      "forward", "--identity", identity(name),
++      "--remote", server.endpoint.id, ...addresses,
++    ]);
++    const refused = await forward("iroh-unadmitted.key");
++    await Assert.rejects(
++      fetch(`http://${refused.listen}${descriptor}`, {
++        signal: AbortSignal.timeout(5000),
++      }),
++      (error: unknown) => error instanceof TypeError && error.message === "fetch failed",
++      "An unadmitted Iroh peer must receive no application response",
++    );
++    const client = await forward("iroh-client.key");
++    const response = await fetch(`http://${client.listen}${descriptor}`, {
++      signal: AbortSignal.timeout(5000),
++    });
++    Assert.ok(response.ok, "The admitted peer must reach T3's environment descriptor");
++    await response.body?.cancel();
++    const port = new URL(`http://${client.listen}`).port;
++    Assert.ok(port && port !== String(target), "Iroh forwarder must have its own port");
++    return { port, stop };
++  } catch (error) {
++    await stop();
++    throw error;
++  }
++}
+diff --git a/apps/web/scripts/verify-hybrid-client.ts b/apps/web/scripts/verify-hybrid-client.ts
+index 65f7696c6e67cadcfd8568246c1420992fd83602..b59ee5e6d6eabc49bd44fb75357af0da7cc427bb 100644
+--- a/apps/web/scripts/verify-hybrid-client.ts
++++ b/apps/web/scripts/verify-hybrid-client.ts
+@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
+ import { chromium, type Browser, type Page } from "playwright";
+ import { nativeExecutable } from "@t3tools/shared/nativeExecutable";
+ import { inspectNativeReplay } from "./hybrid-client-database.ts";
++import { startIrohFixture } from "./hybrid-client-iroh.ts";
+ import {
+   assertReplayTurnLinks,
+   replayTurnIdentity,
+@@ -131,6 +132,8 @@ async function availablePorts(): Promise<number[]> {
+ }
+ 
+ let activeApplication: OwnedApplication | undefined;
++let activeIroh: Awaited<ReturnType<typeof startIrohFixture>> | undefined;
++const testIroh = process.env.T3_CODE_LS_CLIENT_TRANSPORT === "iroh";
+ let browser: Browser | undefined;
+ 
+ async function startApplication(
+@@ -454,6 +457,8 @@ async function exercise(implementation: Implementation): Promise<void> {
+     schemaVersion: 1,
+     status: "running",
+     implementation,
++    transport: testIroh ? "iroh-loopback" : "direct",
++    directRequests: [] as string[],
+     scope:
+       "Linux original web client; local project; free ACP showcase approval; reload; same-state server restart",
+     startedAt: new Date().toISOString(),
+@@ -516,6 +521,18 @@ async function exercise(implementation: Implementation): Promise<void> {
+   function observePage(current: Page): void {
+     current.setDefaultTimeout(timeoutMs);
+     current.setDefaultNavigationTimeout(timeoutMs);
++    const observeRoute = (address: string) => {
++      if (!testIroh) return;
++      const url = new URL(address);
++      if (
++        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
++        [String(serverPort), String(webPort)].includes(url.port)
++      ) {
++        proof.directRequests.push(url.pathname);
++      }
++    };
++    current.on("request", (request) => observeRoute(request.url()));
++    current.on("websocket", (socket) => observeRoute(socket.url()));
+     current.on("pageerror", (error) =>
+       proof.browserErrors.push(redact(error.stack ?? error.message)),
+     );
+@@ -535,7 +552,17 @@ async function exercise(implementation: Implementation): Promise<void> {
+     );
+     proof.processGroups.push(application.pid);
+     starting("initial setup");
+-    await page.goto(application.pairingUrl, { waitUntil: "domcontentloaded" });
++    const pairingUrl = new URL(application.pairingUrl);
++    if (testIroh) {
++      activeIroh = await startIrohFixture(
++        NodePath.join(repoRoot, "bin", "t3-code-ls"),
++        NodePath.join(runRoot, implementation),
++        webPort,
++      );
++      pairingUrl.port = activeIroh.port;
++      completed("Verified Iroh peer admission and a distinct local forwarding port");
++    }
++    await page.goto(pairingUrl.href, { waitUntil: "domcontentloaded" });
+     await completeInitialSetup(page);
+     completed(
+       "Completed initial setup through the normal UI without agent sign-in or project import",
+@@ -628,6 +655,7 @@ async function exercise(implementation: Implementation): Promise<void> {
+         "Verified canonical omdb rows and event heads through read-only native inspection, with no application SQLite files",
+       );
+     }
++    Assert.deepEqual(proof.directRequests, [], "The browser bypassed its tested Iroh route");
+     proof.status = "passed";
+   } catch (error) {
+     proof.status = "failed";
+@@ -665,6 +693,8 @@ async function exercise(implementation: Implementation): Promise<void> {
+     saveProof();
+     await activeApplication?.stop();
+     activeApplication = undefined;
++    await activeIroh?.stop();
++    activeIroh = undefined;
+     await context.close();
+   }
+ }
+@@ -673,6 +703,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
+   process.once(signal, () => {
+     void (async () => {
+       await activeApplication?.stop();
++      await activeIroh?.stop();
+       await browser?.close();
+       process.exit(signal === "SIGINT" ? 130 : 143);
+     })();
+@@ -707,5 +738,6 @@ try {
+ } finally {
+   writeJson(NodePath.join(proofRoot, "summary.json"), run);
+   await activeApplication?.stop();
++  await activeIroh?.stop();
+   await browser?.close();
+ }

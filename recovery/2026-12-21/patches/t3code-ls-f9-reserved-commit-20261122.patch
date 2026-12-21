@@ -1,0 +1,139 @@
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..57a6c336d6d1f1e6a9b252b07b980b5847fe3d0f 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -1218,16 +1218,17 @@ impl Transaction {
+             reserved,
+             ..
+         } = self;
+-        let staged = StagedCommit {
++        if let Some(reserved) = reserved {
++            drop(snapshot);
++            // The reservation owns the writer from before snapshot acquisition.
++            // No competing commit can invalidate this write set.
++            return reserved.commit(writes).await;
++        }
++        let observations = CommitObservations {
+             reads,
+             mutation_reads,
+-            writes,
+             ranges,
+         };
+-        if let Some(reserved) = reserved {
+-            drop(snapshot);
+-            return reserved.commit(staged).await;
+-        }
+         // Component transactions retain their optimistic commit behavior. Application
+         // sessions use the writer acquired before their callback, on its owning worker.
+         tokio::task::spawn_blocking(move || {
+@@ -1238,7 +1239,7 @@ impl Transaction {
+             transaction
+                 .set_durability(Durability::Immediate)
+                 .map_err(storage_error)?;
+-            commit_staged(transaction, staged)
++            commit_staged(transaction, writes, Some(observations))
+         })
+         .await
+         // A worker panic can happen after durable commit but before its result is returned.
+@@ -1257,34 +1258,41 @@ impl Transaction {
+     }
+ }
+ 
+-struct StagedCommit {
++type WriteSet = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
++
++struct CommitObservations {
+     reads: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+     mutation_reads: BTreeMap<Vec<u8>, Option<(usize, [u8; 32])>>,
+-    writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+     ranges: Vec<ObservedRange>,
+ }
+ 
+-fn commit_staged(transaction: WriteTransaction, staged: StagedCommit) -> Result<()> {
++fn commit_staged(
++    transaction: WriteTransaction,
++    writes: WriteSet,
++    observations: Option<CommitObservations>,
++) -> Result<()> {
+     {
+         let mut table = transaction.open_table(TABLE).map_err(storage_error)?;
+-        for (key, observed) in staged.reads {
+-            let current = table.get(key.as_slice()).map_err(storage_error)?;
+-            if current.as_ref().map(|value| value.value()) != observed.as_deref() {
+-                return Err(Error::TransactionConflict);
++        if let Some(observations) = observations {
++            for (key, observed) in observations.reads {
++                let current = table.get(key.as_slice()).map_err(storage_error)?;
++                if current.as_ref().map(|value| value.value()) != observed.as_deref() {
++                    return Err(Error::TransactionConflict);
++                }
+             }
+-        }
+-        for (key, observed) in staged.mutation_reads {
+-            let current = table.get(key.as_slice()).map_err(storage_error)?;
+-            if current.as_ref().map(|value| fingerprint(value.value())) != observed {
+-                return Err(Error::TransactionConflict);
++            for (key, observed) in observations.mutation_reads {
++                let current = table.get(key.as_slice()).map_err(storage_error)?;
++                if current.as_ref().map(|value| fingerprint(value.value())) != observed {
++                    return Err(Error::TransactionConflict);
++                }
+             }
+-        }
+-        for range in staged.ranges {
+-            if scan_table(&table, &range.start, &range.end, range.limit)? != range.rows {
+-                return Err(Error::TransactionConflict);
++            for range in observations.ranges {
++                if scan_table(&table, &range.start, &range.end, range.limit)? != range.rows {
++                    return Err(Error::TransactionConflict);
++                }
+             }
+         }
+-        for (key, value) in staged.writes {
++        for (key, value) in writes {
+             match value {
+                 Some(value) => {
+                     table
+@@ -1307,7 +1315,7 @@ struct ReservationState {
+ }
+ 
+ enum ReservationCommand {
+-    Commit(StagedCommit, oneshot::Sender<Result<()>>),
++    Commit(WriteSet, oneshot::Sender<Result<()>>),
+     Abort(oneshot::Sender<Result<()>>),
+ }
+ 
+@@ -1344,13 +1352,13 @@ impl ReservedWriter {
+         Ok(())
+     }
+ 
+-    async fn commit(mut self, staged: StagedCommit) -> Result<()> {
++    async fn commit(mut self, writes: WriteSet) -> Result<()> {
+         self.touch()?;
+         let (reply, receive) = oneshot::channel();
+         self.commands
+             .take()
+             .ok_or_else(expired_writer)?
+-            .send(ReservationCommand::Commit(staged, reply))
++            .send(ReservationCommand::Commit(writes, reply))
+             .map_err(|_| expired_writer())?;
+         let result = receive.await.map_err(|_| Error::UnknownCommit)?;
+         if let Some(worker) = self.worker.take() {
+@@ -1464,7 +1472,7 @@ fn reserved_worker(
+             return;
+         }
+         match commands.recv_timeout(remaining) {
+-            Ok(ReservationCommand::Commit(staged, reply)) => {
++            Ok(ReservationCommand::Commit(writes, reply)) => {
+                 let live = match state.lock() {
+                     Ok(mut state) => {
+                         let live = !state.closed && state.touched.elapsed() < state.idle_timeout;
+@@ -1476,7 +1484,7 @@ fn reserved_worker(
+                 let result = if live {
+                     handles
+                         .verify_identity()
+-                        .and_then(|()| commit_staged(transaction, staged))
++                        .and_then(|()| commit_staged(transaction, writes, None))
+                 } else {
+                     transaction
+                         .abort()

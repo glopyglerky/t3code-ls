@@ -1,0 +1,145 @@
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index a559a2c4134d9dee8b24d46141e511f0739308c1..0b70c8b2d8801eb5fc39f41274df0ca8c06c583f 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -1026,10 +1026,48 @@ async fn pending_items(
+     Ok(json!(result))
+ }
+ 
++async fn collect_shell_rows(session: &mut Session, threads: Vec<Meta>) -> Result<Vec<Value>> {
++    let mut result = Vec::with_capacity(threads.len());
++    for thread in threads {
++        result.push(shell_thread(session, &thread).await?);
++    }
++    Ok(result)
++}
++
++async fn read_shell_rows(session: &mut Session, mut threads: Vec<Meta>) -> Result<Vec<Value>> {
++    if threads.len() >= 64
++        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1)
++        && let Some(mut shared) = session.share_read_snapshot()
++    {
++        let tail = threads.split_off(threads.len() / 2);
++        let runtime = tokio::runtime::Handle::current();
++        let worker = tokio::task::spawn_blocking(move || {
++            crate::run_on_database_thread(move || {
++                runtime.block_on(collect_shell_rows(&mut shared, tail))
++            })
++        });
++        let head = collect_shell_rows(session, threads).await;
++        // Keep the same output order and error precedence as the serial read.
++        // Always join the worker before returning the owning session.
++        let tail = worker.await;
++        let mut head = head?;
++        let tail = tail
++            .map_err(|_| Error::Database("shell read worker failed".into()))?
++            .map_err(|_| Error::Database("shell read worker could not start".into()))??;
++        head.extend(tail);
++        return Ok(head);
++    }
++    collect_shell_rows(session, threads).await
++}
++
+ async fn query(session: &mut Session, input: ProjectionShellQuery) -> Result<Value> {
+     read_index::ensure_ready(session).await?;
+     match input {
+-        ProjectionShellQuery::Threads{thread_id,options}=>{let mut result=Vec::new();for thread in shell_threads(session,thread_id.as_deref(),&options.unwrap_or_default()).await?{result.push(shell_thread(session,&thread).await?);}Ok(json!(result))}
++        ProjectionShellQuery::Threads { thread_id, options } => {
++            let threads =
++                shell_threads(session, thread_id.as_deref(), &options.unwrap_or_default()).await?;
++            Ok(json!(read_shell_rows(session, threads).await?))
++        }
+         ProjectionShellQuery::Runs{thread_ids}=>{let mut result=Vec::new();for run in selected(session,RUNS,thread_ids.as_deref()).await?{result.push(json!({"thread_id":run.col("thread_id"),"run_id":run.col("run_id"),"ordinal":run.number("ordinal")?,"rolled_back_at":if run.col("status")==Some("rolled_back"){opt_col(Some(&run),"completed_at")}else{Value::Null}}));}Ok(json!(result))}
+         ProjectionShellQuery::RunItemCounts{thread_ids}=>item_counts(session,&thread_ids,true).await,
+         ProjectionShellQuery::ItemCounts{thread_ids}=>item_counts(session,&thread_ids,false).await,
+@@ -1230,6 +1268,29 @@ mod tests {
+             .unwrap())
+     }
+ 
++    #[tokio::test]
++    async fn immutable_shell_shards_match_writer_order_and_payloads() {
++        let rows = (0..70)
++            .rev()
++            .map(|index| {
++                let id = format!("thread-{index:02}");
++                row(&id, &payload(&id, "{}", "/fixture"), None)
++            })
++            .collect();
++        let (_fixture, store, mut app) = fixture(rows).await;
++        let select = || ProjectionShellQuery::Threads {
++            thread_id: None,
++            options: None,
++        };
++        app.begin("writer").await.unwrap();
++        let serial = app.projections_shell("writer", select()).await.unwrap();
++        app.rollback("writer").await.unwrap();
++        let immutable = read(&mut app, json!({"kind":"threads"})).await.unwrap();
++        assert_eq!(immutable, serial);
++        assert_eq!(ids(immutable).len(), 70);
++        store.shutdown().await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn indexed_shell_filters_skip_unrelated_bad_rows_and_follow_sql_json_identity() {
+         let mut rows = Vec::new();
+diff --git a/apps/server/src/persistence/redb_transactions.rs b/apps/server/src/persistence/redb_transactions.rs
+index bc3bb1c89b43ed41128e4be7029b15343a6d2459..aecde15f89ead7759528725b1414c10d77b8fa55 100644
+--- a/apps/server/src/persistence/redb_transactions.rs
++++ b/apps/server/src/persistence/redb_transactions.rs
+@@ -259,7 +259,7 @@ struct Savepoint {
+ 
+ /// Successful checks belong to one immutable read snapshot. Writers keep
+ /// validating their staged overlay, including changes restored by savepoints.
+-#[derive(Default)]
++#[derive(Clone, Copy, Default)]
+ pub(crate) struct ReadSnapshotValidation {
+     pub(crate) projection_indexes: bool,
+     pub(crate) projection_reads: bool,
+@@ -274,6 +274,20 @@ pub(crate) struct Session {
+     savepoint_bytes: usize,
+ }
+ 
++impl Session {
++    pub(crate) fn share_read_snapshot(&self) -> Option<Self> {
++        let validation = self.read_snapshot_validation?;
++        Some(Self {
++            transaction: self.transaction.share_read_snapshot()?,
++            catalog: self.catalog.clone(),
++            read_snapshot_validation: Some(validation),
++            touched: self.touched,
++            savepoints: Vec::new(),
++            savepoint_bytes: 0,
++        })
++    }
++}
++
+ /// A helper owns these sessions. Dropping the helper drops every uncommitted write.
+ /// A failed nested scope can roll back to its savepoint. Fatal failures discard the
+ /// whole session; commit never retries an uncertain write.
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..ee56d45f6a70c45cf0f33970c57d25992fc54596 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -960,6 +960,22 @@ impl Transaction {
+         self.ranges.clone_from(&checkpoint.ranges);
+     }
+ 
++    pub(crate) fn share_read_snapshot(&self) -> Option<Self> {
++        self.read_only.then(|| Self {
++            backend: self.backend.clone(),
++            snapshot: Arc::clone(&self.snapshot),
++            reads: BTreeMap::new(),
++            mutation_reads: BTreeMap::new(),
++            writes: BTreeMap::new(),
++            staged_bytes: 0,
++            observed_bytes: 0,
++            observed_records: 0,
++            ranges: Vec::new(),
++            reserved: None,
++            read_only: true,
++        })
++    }
++
+     pub(crate) fn require_write(&self) -> Result<()> {
+         self.ensure_active()?;
+         if self.read_only {

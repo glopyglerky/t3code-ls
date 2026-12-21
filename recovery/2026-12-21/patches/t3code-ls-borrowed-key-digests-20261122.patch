@@ -1,0 +1,143 @@
+diff --git a/apps/server/src/persistence/redb_projection_commit.rs b/apps/server/src/persistence/redb_projection_commit.rs
+index 290d4a4e5161de2824a5672eec25de97c70629ec..116aba2acee8b24e02e46a9abbe2569c03c0f8da 100644
+--- a/apps/server/src/persistence/redb_projection_commit.rs
++++ b/apps/server/src/persistence/redb_projection_commit.rs
+@@ -1080,7 +1080,7 @@ fn unique_location(
+     Ok((
+         key(
+             catalog,
+-            &format!("unique/{}/{}", spec.name, request_digest(&json!(values))),
++            &format!("unique/{}/{}", spec.name, crate::array_digest(&values)),
+         ),
+         values,
+     ))
+diff --git a/apps/server/src/persistence/redb_projection_read_index.rs b/apps/server/src/persistence/redb_projection_read_index.rs
+index a4cb2bfda62443439268a0967958434fb73ffd45..8cf5215233ef31ede503417e3df20d0c01b1822e 100644
+--- a/apps/server/src/persistence/redb_projection_read_index.rs
++++ b/apps/server/src/persistence/redb_projection_read_index.rs
+@@ -101,7 +101,7 @@ fn primary(name: &str, row: &Map<String, Value>) -> Result<Vec<Value>> {
+ fn order_key(catalog: &ApplicationCatalog, name: &str, primary: &[Value]) -> Vec<u8> {
+     location(
+         catalog,
+-        &format!("order/{name}/{}", request_digest(&json!(primary))),
++        &format!("order/{name}/{}", crate::array_digest(primary)),
+     )
+ }
+ 
+diff --git a/apps/server/src/persistence/redb_projection_window_index.rs b/apps/server/src/persistence/redb_projection_window_index.rs
+index 3e10839abd39a307fd198330d442c67b1bbdc505..361295a2ec48c6f31db5290f7fe56c1fb8996991 100644
+--- a/apps/server/src/persistence/redb_projection_window_index.rs
++++ b/apps/server/src/persistence/redb_projection_window_index.rs
+@@ -53,7 +53,7 @@ pub(crate) fn inline_work_output(type_name: &str, raw: &str) -> bool {
+ fn key(catalog: &ApplicationCatalog, name: &str, primary: &[Value]) -> Vec<u8> {
+     location(
+         catalog,
+-        &format!("window-meta/{name}/{}", request_digest(&json!(primary))),
++        &format!("window-meta/{name}/{}", crate::array_digest(primary)),
+     )
+ }
+ 
+diff --git a/apps/server/src/persistence/redb_transactions.rs b/apps/server/src/persistence/redb_transactions.rs
+index bc3bb1c89b43ed41128e4be7029b15343a6d2459..fbab42979ec042de8db4f123ca4b9ec2f4a791b7 100644
+--- a/apps/server/src/persistence/redb_transactions.rs
++++ b/apps/server/src/persistence/redb_transactions.rs
+@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, HashSet};
+ use std::time::{Duration, Instant};
+ 
+ use serde::{Deserialize, Serialize};
+-use serde_json::{Map, Value, json};
++use serde_json::{Map, Value};
+ 
+ use crate::backend::{Transaction, TransactionCheckpoint};
+-use crate::{Error, MAX_BATCH_BYTES, Result, Store, request_digest, store_key};
++use crate::{Error, MAX_BATCH_BYTES, Result, Store, store_key};
+ 
+ const MAX_TABLES: usize = 4096;
+ const MAX_COLUMNS: usize = 2048;
+@@ -215,7 +215,7 @@ pub(crate) fn row_prefix(generation: &str, table: &str) -> Result<Vec<u8>> {
+ pub(crate) fn row_key(generation: &str, table: &str, key: &[Value]) -> Result<Vec<u8>> {
+     validate_key(key)?;
+     let mut encoded = row_prefix(generation, table)?;
+-    encoded.extend_from_slice(request_digest(&json!(key)).as_bytes());
++    encoded.extend_from_slice(crate::array_digest(key).as_bytes());
+     Ok(encoded)
+ }
+ 
+diff --git a/apps/server/src/scheduledTasks/redb_scheduled_rows.rs b/apps/server/src/scheduledTasks/redb_scheduled_rows.rs
+index 871ca26c2c25b82bd5f4e5cbcac356c24b48655b..627a4616b1fc6e24ee0685bec49dc39e50011ac0 100644
+--- a/apps/server/src/scheduledTasks/redb_scheduled_rows.rs
++++ b/apps/server/src/scheduledTasks/redb_scheduled_rows.rs
+@@ -422,7 +422,7 @@ async fn load(
+ fn sequence_key(c: &ApplicationCatalog, name: &str, values: &[Value]) -> Vec<u8> {
+     key(
+         c,
+-        &format!("sequence/{}/{}", hex(name), request_digest(&json!(values))),
++        &format!("sequence/{}/{}", hex(name), crate::array_digest(values)),
+     )
+ }
+ async fn sequence(
+diff --git a/crates/storage/src/lib.rs b/crates/storage/src/lib.rs
+index 40fbd990b8b41d72e8b8b0af25410298b4906399..72728f3bf21d42726ade2262e647b22cd2b00dc2 100644
+--- a/crates/storage/src/lib.rs
++++ b/crates/storage/src/lib.rs
+@@ -303,6 +303,16 @@ fn validate_batch(batch: &CommitBatch) -> Result<()> {
+ pub fn request_digest(request: &Value) -> String {
+     let mut hash = Sha256::new();
+     hash_json(request, &mut hash);
++    format_digest(hash)
++}
++
++pub(crate) fn array_digest(values: &[Value]) -> String {
++    let mut hash = Sha256::new();
++    hash_array(values, &mut hash);
++    format_digest(hash)
++}
++
++fn format_digest(hash: Sha256) -> String {
+     hash.finalize()
+         .iter()
+         .map(|byte| format!("{byte:02x}"))
+@@ -325,20 +335,33 @@ fn hash_json(value: &Value, hash: &mut Sha256) {
+             }
+             hash.update(b"}");
+         }
+-        Value::Array(values) => {
+-            hash.update(b"[");
+-            for (index, value) in values.iter().enumerate() {
+-                if index > 0 {
+-                    hash.update(b",");
+-                }
+-                hash_json(value, hash);
+-            }
+-            hash.update(b"]");
+-        }
++        Value::Array(values) => hash_array(values, hash),
+         _ => hash.update(serde_json::to_vec(value).expect("JSON Value always serializes")),
+     }
+ }
+ 
++fn hash_array(values: &[Value], hash: &mut Sha256) {
++    hash.update(b"[");
++    for (index, value) in values.iter().enumerate() {
++        if index > 0 {
++            hash.update(b",");
++        }
++        hash_json(value, hash);
++    }
++    hash.update(b"]");
++}
++
++#[cfg(test)]
++#[test]
++fn borrowed_application_keys_use_the_existing_array_digest() {
++    let key = [
++        serde_json::json!({"type":"text","value":"café \"quoted\""}),
++        serde_json::json!({"z":[null,1],"a":true}),
++    ];
++    assert_eq!(array_digest(&key), request_digest(&serde_json::json!(key)));
++    assert_eq!(array_digest(&[]), request_digest(&serde_json::json!([])));
++}
++
+ #[derive(Clone)]
+ pub struct Store {
+     pub(crate) db: Backend,

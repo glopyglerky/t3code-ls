@@ -1,0 +1,57 @@
+diff --git a/apps/server/src/ws.test.ts b/apps/server/src/ws.test.ts
+index 94704ecac78e04b9d14e54a09e78bc750dbe9bdd..bb69a1e24cfc80cacace97085d7db3199ced534f 100644
+--- a/apps/server/src/ws.test.ts
++++ b/apps/server/src/ws.test.ts
+@@ -2578,30 +2578,33 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
+         importNativeHistory: ({ threadId }) =>
+           Effect.sync(() => repaired.push(threadId)).pipe(Effect.as(1)),
+       }),
+-      Layer.succeed(SqlClient.SqlClient, sql),
++      AcpRegistrySessionOwner.layerSqlite.pipe(
++        Layer.provideMerge(Layer.succeed(SqlClient.SqlClient, sql)),
++      ),
+     );
+     const services = AcpRegistrySessions.layer.pipe(Layer.provideMerge(dependencies));
+-    const client = yield* RpcTest.makeClient(acpSessionRpcs).pipe(
+-      Effect.provide(
+-        layerWsRpc(
+-          {
+-            sessionId: AuthSessionId.make("acp-test"),
+-            subject: "acp-test",
+-            method: "browser-session-cookie",
+-            scopes: [],
+-          },
+-          {},
+-          yield* ServerBrowser.ServerBrowser,
+-          () => Effect.void,
+-          { secretReferences: true },
+-        ).pipe(
+-          Layer.provide(services),
+-          Layer.merge(
+-            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+-          ),
++    const rpcContext = yield* Layer.build(
++      layerWsRpc(
++        {
++          sessionId: AuthSessionId.make("acp-test"),
++          subject: "acp-test",
++          method: "browser-session-cookie",
++          scopes: [],
++        },
++        {},
++        yield* ServerBrowser.ServerBrowser,
++        () => Effect.void,
++        { secretReferences: true },
++      ).pipe(
++        Layer.provide(services),
++        Layer.merge(
++          RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+         ),
+       ),
+     );
++    const client = yield* RpcTest.makeClient(acpSessionRpcs).pipe(
++      Effect.provideContext(rpcContext),
++    );
+ 
+     const listed = yield* client[WS_METHODS.serverListAcpRegistrySessions]({
+       instanceId: acpInstanceId,

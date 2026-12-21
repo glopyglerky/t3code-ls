@@ -1,0 +1,45 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index 9e1573a84560edc3d6e86867f21fa4f250b16242..8b79a57dc2e8738929bd1022a5197103a028d72c 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -443,6 +443,13 @@ fn listed(value: &Value) -> bool {
+         && !is_one(lineage.and_then(|lineage| lineage.get("sideChat")))
+ }
+ 
++fn searchable_message_author(row: &Map<String, Value>, value: &Value) -> Result<bool> {
++    let role = text(row, "role")?;
++    let created_by = extracted(value.get("createdBy"));
++    Ok(role == "assistant"
++        || (role == "user" && (created_by.is_null() || created_by.as_str() == Some("user"))))
++}
++
+ async fn indexable(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
+@@ -452,11 +459,7 @@ async fn indexable(
+         return Ok(false);
+     }
+     let value = payload(row)?;
+-    let role = text(row, "role")?;
+-    let created_by = extracted(value.get("createdBy"));
+-    if role != "assistant"
+-        && !(role == "user" && (created_by.is_null() || created_by.as_str() == Some("user")))
+-    {
++    if !searchable_message_author(row, &value)? {
+         return Ok(false);
+     }
+     let thread_id = text(row, "thread_id")?;
+@@ -1260,8 +1263,11 @@ async fn message_hits(
+             continue;
+         };
+         let value = payload(&row)?;
+-        if (indexed && !non_placeholder(&value))
+-            || (!indexed && !indexable(&mut session.transaction, &session.catalog, &row).await?)
++        // eligible_thread already validated the thread and excluded subagents
++        // in this transaction. Only the per-message trigger conditions remain.
++        if (!indexed
++            && (integer(&row, "streaming")? != 0 || !searchable_message_author(&row, &value)?))
++            || !non_placeholder(&value)
+             || message_id
+                 .get(..13)
+                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("async-answer:"))

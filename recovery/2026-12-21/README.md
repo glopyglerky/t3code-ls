@@ -1,0 +1,61 @@
+# Local experimental variants
+
+These are independent source changes from parallel working copies. Several explore incompatible approaches to the same operation. The checked base object IDs are included to identify their original inputs. Some objects belonged to an earlier local checkout and may be unavailable from the current remote. Each patch passed `git apply --cached --check` against the original files it changes.
+
+| Variant | Original base | Changes |
+| --- | --- | --- |
+| t3code-ls-integration-20261115 | `46112c87483b0b97537cdc6fc0f312da2037de33` | [patch](patches/t3code-ls-integration-20261115.patch) |
+| source | `b038d4da923ca89698ece83ee33073e114aa40fc` | [patch](patches/source.patch) |
+| reproduction | `212d9ff71b0a5cf64a669c1389680dd0040f622e` | [patch](patches/reproduction.patch) |
+| t3code-ls-archive-compression-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-archive-compression-20261122.patch) |
+| t3code-ls-b9-iroh-browser-20261122 | `4773b1affad4a86df117aa723ea83862a505753f` | [patch](patches/t3code-ls-b9-iroh-browser-20261122.patch) |
+| t3code-ls-borrow-projection-json-20261122 | `249af0eef83bdccf9ca4d74774d6e9f35b71cf97` | [patch](patches/t3code-ls-borrow-projection-json-20261122.patch) |
+| t3code-ls-borrowed-history-20261122 | `a028a289fbd270c640662e4fad6c5b71aea32002` | [patch](patches/t3code-ls-borrowed-history-20261122.patch) |
+| t3code-ls-borrowed-key-digests-20261122 | `d969f34aba4db587d0474b98449e09879b02b393` | [patch](patches/t3code-ls-borrowed-key-digests-20261122.patch) |
+| t3code-ls-borrowed-search-postings-20261122 | `ef5ba5b07d2f778df9d92dab351bd21cd5d09ef1` | [patch](patches/t3code-ls-borrowed-search-postings-20261122.patch) |
+| t3code-ls-bulk-shell-relations-20261122 | `72a16f6d7efb9cd5a51ff6846d10ceef2e6a1133` | [patch](patches/t3code-ls-bulk-shell-relations-20261122.patch) |
+| t3code-ls-c1fb-adapters-20261122 | `4773b1affad4a86df117aa723ea83862a505753f` | [patch](patches/t3code-ls-c1fb-adapters-20261122.patch) |
+| t3code-ls-catalog-snapshot-20261122 | `8878eb4afc9dd163e338ecb3b04ce5a6e0121295` | [patch](patches/t3code-ls-catalog-snapshot-20261122.patch) |
+| t3code-ls-checked-open-read-ahead-20261122 | `d969f34aba4db587d0474b98449e09879b02b393` | [patch](patches/t3code-ls-checked-open-read-ahead-20261122.patch) |
+| t3code-ls-checked-open-window-20261122 | `410f5f61911c2bf30dd6d4989f746ca5398aa833` | [patch](patches/t3code-ls-checked-open-window-20261122.patch) |
+| t3code-ls-cumulative-perf-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-cumulative-perf-20261122.patch) |
+| t3code-ls-digest-json-buffer-20261122 | `cde147d24a0af566bad37637d2d0615bf2f0fdee` | [patch](patches/t3code-ls-digest-json-buffer-20261122.patch) |
+| t3code-ls-f9-batched-metadata-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-batched-metadata-20261122.patch) |
+| t3code-ls-f9-compact-metadata-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-compact-metadata-20261122.patch) |
+| t3code-ls-f9-import-presence-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-import-presence-20261122.patch) |
+| t3code-ls-f9-reserved-commit-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-reserved-commit-20261122.patch) |
+| t3code-ls-f9-search-cursors-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-search-cursors-20261122.patch) |
+| t3code-ls-f9-search-documents-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-search-documents-20261122.patch) |
+| t3code-ls-f9-sidebar-shards-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-f9-sidebar-shards-20261122.patch) |
+| t3code-ls-file-layout-20261122 | `41a1d99777cac160fcbe15eaca1e203315823167` | [patch](patches/t3code-ls-file-layout-20261122.patch) |
+| t3code-ls-full-sidebar-snapshot-20261122 | `65af2a2aefe2cf89ec890e78f28f479dcd269284` | [patch](patches/t3code-ls-full-sidebar-snapshot-20261122.patch) |
+| t3code-ls-history-cohorts-20261122 | `38167c0dae7e1c7732df3713eb282c7815b9e08f` | [patch](patches/t3code-ls-history-cohorts-20261122.patch) |
+| t3code-ls-history-cohorts-c3a3-20261122 | `0ab406a7b1a3645b376532bf16dc5a438cc916c1` | [patch](patches/t3code-ls-history-cohorts-c3a3-20261122.patch) |
+| t3code-ls-history-node-roots-20261122 | `bdbe6c43fa52080c43f959d3db2bf981b2c06a44` | [patch](patches/t3code-ls-history-node-roots-20261122.patch) |
+| t3code-ls-index-digest-20261122 | `aa17e9e9a08a84c906a8c9a3eb661734555befa7` | [patch](patches/t3code-ls-index-digest-20261122.patch) |
+| t3code-ls-iroh-ws-baseline-20261122 | `ab2a2e3134a100120d44e627e371009879a0ae16` | [patch](patches/t3code-ls-iroh-ws-baseline-20261122.patch) |
+| t3code-ls-lexical-frontier-20261122 | `2ddec5efa860ac9192cd27a7531171bdd60667a3` | [patch](patches/t3code-ls-lexical-frontier-20261122.patch) |
+| t3code-ls-lexical-pages-20261122 | `2ddec5efa860ac9192cd27a7531171bdd60667a3` | [patch](patches/t3code-ls-lexical-pages-20261122.patch) |
+| t3code-ls-linear-shell-selection-20261122 | `bdbe6c43fa52080c43f959d3db2bf981b2c06a44` | [patch](patches/t3code-ls-linear-shell-selection-20261122.patch) |
+| t3code-ls-mechanical-proof-20261122 | `607a4a86c8a5aa11c613678dafd9de00a9afd546` | [patch](patches/t3code-ls-mechanical-proof-20261122.patch) |
+| t3code-ls-metadata-key-20261122 | `7afa4a638e4cd4fa937c26cb2a68b96e39850572` | [patch](patches/t3code-ls-metadata-key-20261122.patch) |
+| t3code-ls-native-request-decode-20261122 | `1c1f3d47b35551d9339d046a1eb12e3ee18ec526` | [patch](patches/t3code-ls-native-request-decode-20261122.patch) |
+| t3code-ls-open-io-profile-20261122 | `7fbeb62ba566ac66013f4a311831f48afd13218a` | [patch](patches/t3code-ls-open-io-profile-20261122.patch) |
+| t3code-ls-packed-digest-20261122 | `cde147d24a0af566bad37637d2d0615bf2f0fdee` | [patch](patches/t3code-ls-packed-digest-20261122.patch) |
+| t3code-ls-packed-source-postings-20261122 | `cde147d24a0af566bad37637d2d0615bf2f0fdee` | [patch](patches/t3code-ls-packed-source-postings-20261122.patch) |
+| t3code-ls-perf-combined-11224-20261122 | `4db65eb674c4b86a7d2a5fbadff204975c2b6dd2` | [patch](patches/t3code-ls-perf-combined-11224-20261122.patch) |
+| t3code-ls-read-cache-64m-20261122 | `ef5ba5b07d2f778df9d92dab351bd21cd5d09ef1` | [patch](patches/t3code-ls-read-cache-64m-20261122.patch) |
+| t3code-ls-reuse-engine-read-table-20261122 | `249af0eef83bdccf9ca4d74774d6e9f35b71cf97` | [patch](patches/t3code-ls-reuse-engine-read-table-20261122.patch) |
+| t3code-ls-reuse-phrase-position-buffers-20261122 | `bd5b99bfd458aa8bfe1f81d1e8e9221fcf39c5c7` | [patch](patches/t3code-ls-reuse-phrase-position-buffers-20261122.patch) |
+| t3code-ls-reuse-validated-row-key-20261122 | `c1dd00a086dd773e64fd3444a692560bbb66be75` | [patch](patches/t3code-ls-reuse-validated-row-key-20261122.patch) |
+| t3code-ls-search-document-reuse-20261122 | `70db2a3d601f9901bd32f8b463e6e80557dd1f61` | [patch](patches/t3code-ls-search-document-reuse-20261122.patch) |
+| t3code-ls-search-postings-reuse-20261122 | `e09c59dca9cf15c228dd60cad9c48a277d440b62` | [patch](patches/t3code-ls-search-postings-reuse-20261122.patch) |
+| t3code-ls-sidebar-snapshot-20261122 | `65af2a2aefe2cf89ec890e78f28f479dcd269284` | [patch](patches/t3code-ls-sidebar-snapshot-20261122.patch) |
+| t3code-ls-skip-unchanged-engine-writes-20261122 | `261be09d932934cf0c3f1bea1fef5ec8d7409055` | [patch](patches/t3code-ls-skip-unchanged-engine-writes-20261122.patch) |
+| t3code-ls-snapshot-table-20261122 | `7ef3543264726171bc895a46f09e83a55c2a289b` | [patch](patches/t3code-ls-snapshot-table-20261122.patch) |
+| t3code-ls-snapshot-table-current-20261122 | `ef5ba5b07d2f778df9d92dab351bd21cd5d09ef1` | [patch](patches/t3code-ls-snapshot-table-current-20261122.patch) |
+| t3code-ls-startup-profile-20261122 | `d2ee36af958da8a2be4563c062db18745579da47` | [patch](patches/t3code-ls-startup-profile-20261122.patch) |
+| t3code-ls-substring-search-20261122 | `d2ee36af958da8a2be4563c062db18745579da47` | [patch](patches/t3code-ls-substring-search-20261122.patch) |
+| t3code-ls-substring-use-eligible-snapshot-20261122 | `cb6bb9873f4d6d30c59d34ba033e763a56e3ffec` | [patch](patches/t3code-ls-substring-use-eligible-snapshot-20261122.patch) |
+| t3code-ls-upstream-4e28-20261122 | `f1702788a8e4ef64649577eb469997dfca1cb381` | [patch](patches/t3code-ls-upstream-4e28-20261122.patch) |
+| t3code-ls-upstream-5045-20261122 | `15deec2b63b83ffa1fe1052320c29255a0ba54da` | [patch](patches/t3code-ls-upstream-5045-20261122.patch) |

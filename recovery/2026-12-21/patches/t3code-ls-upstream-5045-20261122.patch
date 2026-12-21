@@ -1,0 +1,1029 @@
+diff --git a/apps/server/src/guest/guest_uploads.rs b/apps/server/src/guest/guest_uploads.rs
+index 69111fb1e59664ebcd8af31f06279afc07296c2b..c798920bcabc93779f5cea26fe6c164be3b962e8 100644
+--- a/apps/server/src/guest/guest_uploads.rs
++++ b/apps/server/src/guest/guest_uploads.rs
+@@ -88,7 +88,15 @@ fn units(value: &str) -> Vec<u16> {
+ }
+ 
+ fn equals_ascii(value: &[u16], ascii: &str) -> bool {
+-    value.iter().copied().eq(ascii.bytes().map(u16::from))
++    if value.len() != ascii.len() {
++        return false;
++    }
++    for (index, byte) in ascii.bytes().enumerate() {
++        if value[index] != u16::from(byte) {
++            return false;
++        }
++    }
++    true
+ }
+ 
+ fn starts_with_ascii(value: &[u16], ascii: &str) -> bool {
+@@ -220,10 +228,7 @@ mod tests {
+             classify_uploads(&vec![invalid.clone(); 5]),
+             Err(UploadRejection::TooManyFiles)
+         );
+-        assert_eq!(
+-            classify_uploads(&[invalid]),
+-            Err(UploadRejection::TooLarge)
+-        );
++        assert_eq!(classify_uploads(&[invalid]), Err(UploadRejection::TooLarge));
+         let exact = upload("exact", "text/plain", MAX_ATTACHMENT_BYTES, &[]);
+         assert_eq!(
+             classify_uploads(&[exact]).unwrap()[0].size_bytes,
+@@ -302,8 +307,8 @@ mod tests {
+     #[test]
+     fn names_replace_controls_before_trim_and_preserve_split_surrogates() {
+         let blocked = [
+-            0x0000, 0x0009, 0x001f, 0x007f, 0x009f, 0x002f, 0x005c, 0x061c, 0x200e, 0x200f,
+-            0x202a, 0x202e, 0x2066, 0x2069,
++            0x0000, 0x0009, 0x001f, 0x007f, 0x009f, 0x002f, 0x005c, 0x061c, 0x200e, 0x200f, 0x202a,
++            0x202e, 0x2066, 0x2069,
+         ];
+         let mut source = upload("", "text/plain", 1.0, &[]);
+         source.name_units = [vec![0x2003], blocked.to_vec(), vec![0x3000]].concat();
+@@ -343,7 +348,10 @@ mod tests {
+                 .map(|size| upload("file", "text/plain", *size, &[]))
+                 .collect::<Vec<_>>()
+         };
+-        assert!(classify_uploads(&with_sizes(&[1e30, MAX_ATTACHMENT_BYTES + 1.0, -1e30])).is_ok());
++        assert!(
++            classify_uploads(&with_sizes(&[1e30, MAX_ATTACHMENT_BYTES + 1.0, -1e30])).is_ok(),
++            "preserve sequential rounding"
++        );
+         assert_eq!(
+             classify_uploads(&with_sizes(&[1e30, -1e30, MAX_ATTACHMENT_BYTES + 1.0])),
+             Err(UploadRejection::TooLarge)
+diff --git a/apps/server/src/provider/CodexAppServerProcess.ts b/apps/server/src/provider/CodexAppServerProcess.ts
+index 6321b01ba3f06f75cfcf90962d0319d18c9f6d2c..971c63364ddaa232a4d0d975a88d1e77f38bd678 100644
+--- a/apps/server/src/provider/CodexAppServerProcess.ts
++++ b/apps/server/src/provider/CodexAppServerProcess.ts
+@@ -34,9 +34,10 @@ export const selectCodexAppServerCommand = Effect.fn("selectCodexAppServerComman
+     readonly command: string;
+     readonly args: ReadonlyArray<string>;
+     readonly cwd?: string | undefined;
++    readonly versionProbe?: true;
+   }) {
+     const executable = yield* selectCodexAppServerExecutable();
+-    if (executable === undefined) return { command: input.command, args: input.args };
++    if (executable === undefined) return { command: input.command, args: input.args, wrapped: false };
+     if (!NodePath.isAbsolute(executable) || executable.includes("\0")) {
+       return yield* new CodexAppServerProcessConfigurationError({ reason: "invalid-executable" });
+     }
+@@ -45,8 +46,16 @@ export const selectCodexAppServerCommand = Effect.fn("selectCodexAppServerComman
+     }
+ 
+     const cwd = NodePath.resolve(yield* HostProcess.WorkingDirectory, input.cwd ?? ".");
++    if (input.versionProbe) {
++      return {
++        command: executable,
++        wrapped: true,
++        args: ["--inherit-env", "--version-probe", "--program", input.command, "--cwd", cwd],
++      };
++    }
+     return {
+       command: executable,
++      wrapped: true,
+       args: [
+         "--inherit-env",
+         "--inherit-stderr",
+diff --git a/apps/server/src/provider/CodexProvider.ts b/apps/server/src/provider/CodexProvider.ts
+index 97d0c7bdecf4bc32f742210177a70bdcc175402c..569e02474c5831db571fa81ad969dd4e9a00e068 100644
+--- a/apps/server/src/provider/CodexProvider.ts
++++ b/apps/server/src/provider/CodexProvider.ts
+@@ -688,7 +688,7 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
+   );
+   const initialize = yield* client.request("initialize", buildCodexInitializeParams());
+   yield* client.notify("initialized", undefined);
+-  return { client, initialize, pid: child.pid };
++  return { client, initialize, pid: child.pid, wrapped: selectedCommand.wrapped };
+ });
+ 
+ // Codex runs git (ssh for ssh URLs) for plugin marketplaces at launch and exits without waiting
+@@ -696,18 +696,35 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
+ const CODEX_STARTUP_WORK_GRACE = Duration.minutes(1);
+ 
+ const codexProcessGroupIsBusy = Effect.fn("codexProcessGroupIsBusy")(
+-  function* (pid: number) {
++  function* (pid: number, wrapped: boolean) {
+     const { stdout } = yield* spawnAndCollect(
+       "pgrep",
+       ChildProcess.make("pgrep", ["-g", `${pid}`]),
+     );
+-    return stdout.split("\n").some((line) => line.trim() !== "" && Number(line) !== pid);
++    const members = stdout
++      .trim()
++      .split(/\s+/)
++      .map(Number)
++      .filter((member) => member > 0 && member !== pid);
++    if (!wrapped || members.length !== 1) return members.length > 0;
++    const [member] = members;
++
++    // The native launcher supervises the app-server as its only direct child.
++    // Startup work runs below that child and keeps the same process group.
++    const children = yield* spawnAndCollect(
++      "pgrep",
++      ChildProcess.make("pgrep", ["-P", `${pid}`]),
++    );
++    return !children.stdout.trim().split(/\s+/).some((child) => Number(child) === member);
+   },
+   Effect.orElseSucceed(() => false),
+ );
+ 
+-const stopCodexAfterStartupWork = (pid: number, processScope: Scope.Closeable) =>
+-  codexProcessGroupIsBusy(pid).pipe(
++const stopCodexAfterStartupWork = (
++  launch: { readonly pid: number; readonly wrapped: boolean },
++  processScope: Scope.Closeable,
++) =>
++  codexProcessGroupIsBusy(launch.pid, launch.wrapped).pipe(
+     Effect.repeat({ schedule: Schedule.spaced("500 millis"), while: (busy) => busy }),
+     Effect.timeoutOption(CODEX_STARTUP_WORK_GRACE),
+     Effect.ensuring(Scope.close(processScope, Exit.void)),
+@@ -749,19 +766,19 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
+   const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+   const processScope = yield* Scope.make();
+-  let pid: number | undefined;
++  let launch: { readonly pid: number; readonly wrapped: boolean } | undefined;
+   // Returning the snapshot must not wait for Codex's own startup work.
+   yield* Effect.addFinalizer(() =>
+-    pid === undefined
++    launch === undefined
+       ? Scope.close(processScope, Exit.void)
+-      : stopCodexAfterStartupWork(pid, processScope).pipe(
++      : stopCodexAfterStartupWork(launch, processScope).pipe(
+           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+           Effect.forkDetach,
+           Effect.asVoid,
+         ),
+   );
+   const opened = yield* withCodexAppServerClient(input).pipe(Scope.provide(processScope));
+-  pid = opened.pid;
++  launch = opened;
+   const { client, initialize } = opened;
+ 
+   const versionMatch = initialize.userAgent.match(/\/([^\s]+)/);
+@@ -851,9 +868,15 @@ const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
+       env: environment,
+       extendEnv: true,
+     });
++    const launch = yield* selectCodexAppServerCommand({
++      command: spawnCommand.command,
++      args: spawnCommand.args,
++      cwd: input.cwd,
++      versionProbe: true,
++    });
+     const result = yield* spawnAndCollect(
+       input.binaryPath,
+-      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
++      ChildProcess.make(launch.command, launch.args, {
+         cwd: input.cwd,
+         env: environment,
+         extendEnv: true,
+@@ -863,7 +886,10 @@ const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
+     );
+     return {
+       version: result.code === 0 ? (CODEX_CLI_VERSION_PATTERN.exec(result.stdout)?.[1] ?? null) : null,
+-      missing: false,
++      missing:
++        launch.wrapped &&
++        result.code === 127 &&
++        result.stderr.trim() === "t3-code-ls-provider: version executable not found",
+     };
+   },
+   (effect, input) =>
+diff --git a/crates/core/examples/generation_checks.rs b/crates/core/examples/generation_checks.rs
+index 320bb603e65937cfa3506f82895c7e82f31b0ac7..8e4e1fc2348e50ec6b1525935d0905b05787b239 100644
+--- a/crates/core/examples/generation_checks.rs
++++ b/crates/core/examples/generation_checks.rs
+@@ -71,8 +71,8 @@ fn preserves_cli_quote_escape_and_filter_semantics() {
+         ])
+     );
+     assert_eq!(
+-        tokenize_launch_args("a\u{feff}b\u{0085}c"),
+-        strings(&["a", "b\u{0085}c"])
++        tokenize_launch_args("a\u{feff}b\u{0085}c d\\\u{00a0}e f\x0bg"),
++        strings(&["a\u{feff}b\u{0085}c", "d\u{00a0}e", "f", "g"])
+     );
+ }
+ 
+@@ -128,7 +128,7 @@ fn first_option_and_environment_override_match_upstream() {
+ fn mcp_configuration_preserves_names_and_disabled_rows() {
+     let names = enabled_mcp_names(br#"[{"name":"a.b","enabled":true},{"name":"off","enabled":false},{"name":"quote\"name","enabled":true}]"#).unwrap().unwrap();
+     assert_eq!(
+-        disabled_mcp_config(&names),
++        disabled_mcp_config(&names[..]),
+         Some("mcp_servers={\"a.b\"={enabled=false},\"quote\\\"name\"={enabled=false}}".to_owned())
+     );
+     assert_eq!(enabled_mcp_names(br#"[{"name":"x"}]"#).unwrap(), None);
+@@ -167,7 +167,7 @@ fn requires_one_exact_request_and_bounded_data() {
+ #[cfg_attr(test, test)]
+ fn mcp_launch_overrides_cannot_reenable_generation_servers() {
+     let names = strings(&["plain", "a.b", "x=y"]);
+-    let disabled = disabled_mcp_config(&names).unwrap();
++    let disabled = disabled_mcp_config(&names[..]).unwrap();
+     let mut input = request();
+     input.launch_args =
+         "--config 'mcp_servers={\"a.b\"={enabled=true}}' --config mcp_servers.plain.enabled=true"
+@@ -178,9 +178,10 @@ fn mcp_launch_overrides_cannot_reenable_generation_servers() {
+         &selection,
+         "schema.json",
+         "answer.json",
+-        &names,
++        &names[..],
+     );
+-    assert_eq!(&args[..3], &strings(&["exec", "--config", &disabled]));
++    let prefix = strings(&["exec", "--config", &disabled]);
++    assert_eq!(&args[..3], &prefix[..]);
+     let overridden = args
+         .iter()
+         .position(|arg| arg == "mcp_servers.plain.enabled=true")
+@@ -191,14 +192,19 @@ fn mcp_launch_overrides_cannot_reenable_generation_servers() {
+         .unwrap();
+     assert!(protected > overridden);
+     assert_eq!(args.iter().filter(|arg| *arg == &disabled).count(), 2);
+-    assert!(!args.iter().any(
+-        |arg| arg == "mcp_servers.a.b.enabled=false" || arg == "mcp_servers.x=y.enabled=false"
+-    ));
++    assert!(
++        !args
++            .iter()
++            .any(|arg| arg == "mcp_servers.a.b.enabled=false"
++                || arg == "mcp_servers.x=y.enabled=false"),
++        "MCP names with special characters require the table override"
++    );
+ }
+ 
+ fn main() {
+-    mcp_launch_overrides_cannot_reenable_generation_servers();
+     let mut passed = 0;
++    mcp_launch_overrides_cannot_reenable_generation_servers();
++    passed += 1;
+     preserves_cli_quote_escape_and_filter_semantics();
+     passed += 1;
+     fallback_drops_options_but_family_and_custom_matches_keep_them();
+@@ -210,7 +216,7 @@ fn main() {
+     requires_one_exact_request_and_bounded_data();
+     passed += 1;
+     println!(
+-        "{{\"schema\":1,\"kind\":\"summary\",\"build\":\"ok\",\"total\":5,\"passed\":{},\"failed\":0,\"timed_out\":0,\"ignored\":0,\"filtered_out\":0}}",
++        "{{\"schema\":1,\"kind\":\"summary\",\"build\":\"ok\",\"total\":6,\"passed\":{},\"failed\":0,\"timed_out\":0,\"ignored\":0,\"filtered_out\":0}}",
+         passed
+     );
+ }
+diff --git a/crates/core/src/bin/t3-code-ls-policy.rs b/crates/core/src/bin/t3-code-ls-policy.rs
+index 60964fc26ac7be1f7bd958978f91fa9ac734c989..75e6103ab614883098b5c6de7d93c3fe2b564097 100644
+--- a/crates/core/src/bin/t3-code-ls-policy.rs
++++ b/crates/core/src/bin/t3-code-ls-policy.rs
+@@ -26,7 +26,7 @@ fn write_response(output: &mut impl Write, frame: &str) -> Result<(), &'static s
+ fn run() -> Result<(), &'static str> {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let mut output = io::stdout().lock();
+-    if args.as_slice() == ["--follow-up-owner"] {
++    if args.len() == 1 && args[0] == "--follow-up-owner" {
+         let mut input = BufReader::new(io::stdin().lock());
+         let mut owner = dispatch::FollowUpOwner::default();
+         while let Some(frame) =
+diff --git a/crates/core/src/bin/t3-code-ls-provider.rs b/crates/core/src/bin/t3-code-ls-provider.rs
+index 641109652d10b3afa872af5c310f967e8c0fba66..6273c2637bc74feae002a58c3b7fa20e8625a5eb 100644
+--- a/crates/core/src/bin/t3-code-ls-provider.rs
++++ b/crates/core/src/bin/t3-code-ls-provider.rs
+@@ -1,8 +1,9 @@
+ #[cfg(unix)]
+ mod app {
+     use std::io::{self, BufReader, Write};
+-    use std::os::unix::process::ExitStatusExt;
++    use std::os::unix::process::{CommandExt, ExitStatusExt};
+     use std::path::PathBuf;
++    use std::process::Command;
+     use std::sync::Arc;
+     use std::sync::atomic::{AtomicUsize, Ordering};
+     use std::sync::mpsc::{self, TryRecvError, TrySendError};
+@@ -13,7 +14,7 @@ mod app {
+         is_blank_frame, read_frame,
+     };
+ 
+-    const USAGE: &str = "Usage: t3-code-ls-provider --program PROVIDER --cwd /workspace (--home /isolated/home | --inherit-env) [--inherit-stderr] [--parent-protocol] [--env KEY=VALUE] [--max-frame-bytes N] [--max-pending N] [--queue-size N] [--request-timeout-ms N] -- [provider arguments]\n\nReads and writes Codex app-server JSONL on stdin/stdout. Start Codex with provider argument app-server. By default the program must be absolute and the child receives only the explicit environment and home defaults. --inherit-env preserves the launcher's environment exactly and permits PATH or relative program names; an optional --home overrides HOME only. --inherit-stderr passes the provider's stderr directly to the caller. A request timeout of 0 leaves deadlines to the caller. --parent-protocol delegates pending-request failures and deadlines to the caller, forwards only provider messages, and preserves the provider's exit status.";
++    const USAGE: &str = "Usage: t3-code-ls-provider --program PROVIDER --cwd /workspace (--home /isolated/home | --inherit-env) [--inherit-stderr] [--parent-protocol | --version-probe] [--env KEY=VALUE] [--max-frame-bytes N] [--max-pending N] [--queue-size N] [--request-timeout-ms N] -- [provider arguments]\n\nReads and writes Codex app-server JSONL on stdin/stdout. Start Codex with provider argument app-server. By default the program must be absolute and the child receives only the explicit environment and home defaults. --inherit-env preserves the launcher's environment exactly and permits PATH or relative program names; an optional --home overrides HOME only. --inherit-stderr passes the provider's stderr directly to the caller. A request timeout of 0 leaves deadlines to the caller. --parent-protocol delegates pending-request failures and deadlines to the caller, forwards only provider messages, and preserves the provider's exit status. --version-probe runs only --version through the selected launcher.";
+ 
+     enum Input {
+         Frame(String),
+@@ -24,6 +25,7 @@ mod app {
+     struct Options {
+         process: Config,
+         parent_protocol: bool,
++        version_probe: bool,
+     }
+ 
+     fn exit_code(status: std::process::ExitStatus) -> i32 {
+@@ -52,6 +54,7 @@ mod app {
+         let mut inherit_environment = false;
+         let mut inherit_stderr = false;
+         let mut parent_protocol = false;
++        let mut version_probe = false;
+         let mut request_timeout = None;
+         let mut environment = Vec::new();
+         let mut limits = Limits::default();
+@@ -68,6 +71,11 @@ mod app {
+                 index += 1;
+                 continue;
+             }
++            if key == "--version-probe" {
++                version_probe = true;
++                index += 1;
++                continue;
++            }
+             if key == "--parent-protocol" {
+                 parent_protocol = true;
+                 index += 1;
+@@ -106,6 +114,17 @@ mod app {
+         } else {
+             Vec::new()
+         };
++        if version_probe
++            && (!inherit_environment
++                || parent_protocol
++                || home.is_some()
++                || !environment.is_empty()
++                || !args.is_empty())
++        {
++            return Err(
++                "--version-probe requires --inherit-env and accepts no launch arguments".into(),
++            );
++        }
+         if parent_protocol {
+             if request_timeout.is_some_and(|timeout| !timeout.is_zero()) {
+                 return Err("--parent-protocol cannot use a local request deadline".to_owned());
+@@ -127,14 +146,31 @@ mod app {
+                 limits,
+             },
+             parent_protocol,
++            version_probe,
+         }))
+     }
+ 
++    fn exec_version(config: Config) -> Result<i32, String> {
++        // Replace this launcher so the existing caller owns and can reap the probe.
++        let error = Command::new(config.program)
++            .current_dir(config.cwd)
++            .arg("--version")
++            .exec();
++        if error.kind() == io::ErrorKind::NotFound {
++            eprintln!("t3-code-ls-provider: version executable not found");
++            return Ok(127);
++        }
++        Err(format!("could not run provider --version: {error}"))
++    }
++
+     pub fn run() -> Result<i32, String> {
+         let Some(options) = config()? else {
+             return Ok(0);
+         };
+         let config = options.process;
++        if options.version_probe {
++            return exec_version(config);
++        }
+         let parent_protocol = options.parent_protocol;
+         let interrupted = Arc::new(AtomicUsize::new(0));
+         for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+diff --git a/crates/core/src/codex_generation.rs b/crates/core/src/codex_generation.rs
+index 5b35c4f2fbbae89cbce2044db502c80ae832b16c..544e837af3d9ba08528d63f0d73bed3edecfadfc 100644
+--- a/crates/core/src/codex_generation.rs
++++ b/crates/core/src/codex_generation.rs
+@@ -105,7 +105,7 @@ pub fn tokenize_launch_args(input: &str) -> Vec<String> {
+         } else if matches!(character, '\'' | '"') {
+             quote = Some(character);
+             quoted = true;
+-        } else if js_space(character) {
++        } else if matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0c' | '\x0b') {
+             if !current.is_empty() || quoted {
+                 tokens.push(current);
+                 current = String::new();
+@@ -292,8 +292,7 @@ pub fn select(request: &Request, environment_launch_args: Option<&str>) -> Selec
+             .map(str::to_owned)
+     };
+     let raw_args = environment_launch_args
+-        .map(js_trim)
+-        .filter(|value| !value.is_empty())
++        .filter(|value| !js_trim(value).is_empty())
+         .unwrap_or_else(|| js_trim(&request.launch_args));
+     Selection {
+         model: model.to_owned(),
+diff --git a/crates/core/src/maintenance.rs b/crates/core/src/maintenance.rs
+index 65bef79c30efa958b0e6f1426f086ef05537bca5..05479b714b3c6d2f7750448ede6d80b5eab1f83f 100644
+--- a/crates/core/src/maintenance.rs
++++ b/crates/core/src/maintenance.rs
+@@ -187,9 +187,13 @@ pub fn make_targeted_update_action(
+     let mut selected = original_update_action(update);
+     selected.args[package_index] = target.clone();
+     if let Some(command_index) = selected.command.rfind(previous) {
+-        selected
+-            .command
+-            .replace_range(command_index..command_index + previous.len(), &target);
++        let after = command_index + previous.len();
++        selected.command = format!(
++            "{}{}{}",
++            &selected.command[..command_index],
++            target,
++            &selected.command[after..]
++        );
+     }
+     Some(selected)
+ }
+@@ -1024,7 +1028,12 @@ mod tests {
+         );
+         assert_eq!(
+             selected.args,
+-            ["add", "雪/pkg@01.2.003", "雪/pkg", "雪/pkg@latest"]
++            vec![
++                "add".to_string(),
++                "雪/pkg@01.2.003".to_string(),
++                "雪/pkg".to_string(),
++                "雪/pkg@latest".to_string(),
++            ]
+         );
+         assert_eq!(input.args[1], "雪/pkg@latest");
+ 
+diff --git a/crates/core/src/permissions.rs b/crates/core/src/permissions.rs
+index d8f5b23c38d1fc7b517185dbfde43ed4cc01eaf9..cba3b5ddb8d6948c84be6f3e4bc8b5b0f4882ae3 100644
+--- a/crates/core/src/permissions.rs
++++ b/crates/core/src/permissions.rs
+@@ -20,9 +20,10 @@ pub enum Permission {
+     AccessWrite,
+     RelayRead,
+     RelayWrite,
++    RelayConfigure,
+ }
+ 
+-pub const ALL_PERMISSIONS: [Permission; 17] = [
++pub const ALL_PERMISSIONS: [Permission; 18] = [
+     Permission::OrchestrationRead,
+     Permission::OrchestrationOperate,
+     Permission::SettingsWrite,
+@@ -40,6 +41,7 @@ pub const ALL_PERMISSIONS: [Permission; 17] = [
+     Permission::AccessWrite,
+     Permission::RelayRead,
+     Permission::RelayWrite,
++    Permission::RelayConfigure,
+ ];
+ 
+ impl Permission {
+@@ -62,6 +64,7 @@ impl Permission {
+             Self::AccessWrite => "access:write",
+             Self::RelayRead => "relay:read",
+             Self::RelayWrite => "relay:write",
++            Self::RelayConfigure => "relay:configure",
+         }
+     }
+ 
+@@ -181,7 +184,12 @@ pub fn legacy_scope_response(permissions: &[Permission]) -> Vec<Permission> {
+ }
+ 
+ pub fn required_legacy_scope(permission: Permission) -> Permission {
+-    permission.legacy_parent().unwrap_or(permission)
++    if permission == Permission::RelayConfigure {
++        // The old wire field describes the denial. It does not grant access.
++        Permission::RelayWrite
++    } else {
++        permission.legacy_parent().unwrap_or(permission)
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -208,6 +216,26 @@ mod tests {
+         assert!(!session.grants(Permission::OrchestrationOperate));
+     }
+ 
++    #[test]
++    fn relay_configuration_requires_its_own_grant() {
++        let relay = Permission::RelayConfigure;
++        let mut session = ClientSession {
++            authenticated: true,
++            scopes: vec![Permission::RelayWrite],
++            ..Default::default()
++        };
++        assert_eq!(required_legacy_scope(relay), Permission::RelayWrite);
++        assert!(!session.grants(relay));
++        assert!(!server_grants_permission(
++            true,
++            &[Permission::RelayWrite],
++            relay
++        ));
++        session.permissions = Some(vec![relay]);
++        assert!(session.grants(relay));
++        assert!(server_grants_permission(true, &[relay], relay));
++    }
++
+     #[test]
+     fn legacy_compatibility_cannot_be_used_as_a_server_grant() {
+         let grants = vec![Permission::OrchestrationOperate];
+diff --git a/tools/check-generation.mjs b/tools/check-generation.mjs
+index 63a2e4f46544f7ce35562915417d0532be3669c5..15fd558c8dc2536e9a377217e675d3b91c2bb674 100644
+--- a/tools/check-generation.mjs
++++ b/tools/check-generation.mjs
+@@ -23,8 +23,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
+ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+ import { upstreamSource } from "./upstream-source.mjs";
+ 
+-function immutableModule(path, imports, names) {
+-  const source = NodeModule.stripTypeScriptTypes(upstreamSource(path), { mode: "strip" })
++function immutableModule(path, imports, names, selectSource = (source) => source) {
++  const source = NodeModule.stripTypeScriptTypes(selectSource(upstreamSource(path)), { mode: "strip" })
+     .replace(/^import\s[\s\S]*?;\s*$/gm, "")
+     .replace(/^export (?=(?:function|const|class) )/gm, "");
+   return new Function(...Object.keys(imports), `${source}\nreturn {${names.join(",")}};`)(
+@@ -60,6 +60,18 @@ const { expandHomePath } = immutableModule(
+   { NodePath },
+   ["expandHomePath"],
+ );
++const { codexAppServerEnvironment } = immutableModule(
++  "apps/server/src/provider/CodexProvider.ts",
++  {},
++  ["codexAppServerEnvironment"],
++  (source) => {
++    const name = source.match(/^const CODEX_CLIENT_NAME = .*;$/m);
++    const start = source.indexOf("export const codexAppServerEnvironment =");
++    const end = source.indexOf("export function buildCodexInitializeParams(", start);
++    NodeAssert.ok(name && start >= 0 && end > start, "Expected upstream Codex environment helper");
++    return [name[0], source.slice(start, end)].join("\n");
++  },
++);
+ const outputSchema = Schema.Struct({ value: Schema.String });
+ const host = {
+   HomeDirectory: Context.Reference("generation-oracle-home", {
+@@ -71,7 +83,7 @@ const serverConfig = {
+ };
+ const observedEnvironment = (env) =>
+   Object.fromEntries(
+-    ["HOME", "CODEX_HOME", "PRIVATE_FIXTURE_TOKEN", "T3CODE_CODEX_LAUNCH_ARGS"].flatMap((key) =>
++    ["HOME", "CODEX_HOME", "PRIVATE_FIXTURE_TOKEN", "T3CODE_CODEX_LAUNCH_ARGS", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"].flatMap((key) =>
+       env[key] === undefined ? [] : [[key, env[key]]],
+     ),
+   );
+@@ -164,6 +176,7 @@ async function upstream(fixture) {
+       ServerConfig: serverConfig,
+       HostProcess: host,
+       expandHomePath,
++      codexAppServerEnvironment,
+       ...launch,
+       ...model,
+       ...tier,
+@@ -251,6 +264,9 @@ const options = [
+ ];
+ 
+ add("empty model catalog");
++add("explicit originator override", {
++  env: { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "fixture-originator" },
++});
+ add("exact model precedes default", {
+   models: [candidate("default", { isDefault: true }), candidate("requested")],
+   modelSelection: selected("requested", options),
+@@ -365,7 +381,13 @@ for (const launchArgs of [
+ ]) {
+   add(`launch ${launchArgs}`, { launchArgs });
+ }
+-for (const override of ["", "  \ufeff\u00a0 ", " --config env=1 --listen ignored ", "\u0085"]) {
++for (const override of [
++  "",
++  "  \ufeff\u00a0 ",
++  " --config env=1 --listen ignored ",
++  "\ufeff--config skipped=1 --config kept=1",
++  "\u0085",
++]) {
+   add(`environment launch override ${JSON.stringify(override)}`, {
+     launchArgs: "--config setting=1 --strict-config",
+     env: { T3CODE_CODEX_LAUNCH_ARGS: override },
+@@ -442,7 +464,7 @@ const phase = args[0] === 'exec' ? 'exec' : 'mcp';
+ let prompt = '';
+ if (phase === 'exec') { for await (const chunk of process.stdin) prompt += chunk; }
+ const normalized = args.map((arg, index) => args[index - 1] === '--output-schema' ? '<schema>' : args[index - 1] === '--output-last-message' ? '<output>' : arg);
+-const env = Object.fromEntries(['HOME','CODEX_HOME','PRIVATE_FIXTURE_TOKEN','T3CODE_CODEX_LAUNCH_ARGS'].flatMap(key => process.env[key] === undefined ? [] : [[key,process.env[key]]]));
++const env = Object.fromEntries(['HOME','CODEX_HOME','PRIVATE_FIXTURE_TOKEN','T3CODE_CODEX_LAUNCH_ARGS','CODEX_INTERNAL_ORIGINATOR_OVERRIDE'].flatMap(key => process.env[key] === undefined ? [] : [[key,process.env[key]]]));
+ const trace = {phase,args:normalized,cwd:process.cwd(),env,prompt};
+ if (phase === 'exec') trace.schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1], 'utf8'));
+ fs.appendFileSync(process.env.GENERATION_TRACE, JSON.stringify(trace)+'\\n');
+@@ -463,7 +485,7 @@ async function native(executable, fixture, directory) {
+   await NodeFSP.writeFile(planPath, JSON.stringify(fixture));
+   const env = {
+     PATH: process.env.PATH,
+-    ...fixture.env,
++    ...codexAppServerEnvironment(fixture.env),
+     ...(config.homePath ? { CODEX_HOME: expandHomePath(config.homePath, "/fixture-home") } : {}),
+     GENERATION_FIXTURE: planPath,
+     GENERATION_TRACE: tracePath,
+diff --git a/tools/check-guest-share-runtime.mjs b/tools/check-guest-share-runtime.mjs
+index 7eb75ae2a736f52a6be49066d779bad52db39e8a..2e4a9bf313cbb8f22cf63d91e2d936590069a814 100644
+--- a/tools/check-guest-share-runtime.mjs
++++ b/tools/check-guest-share-runtime.mjs
+@@ -393,18 +393,25 @@ thread = decide(
+   thread,
+   submit("fourth", [file("pending", 1)]),
+ ).ok;
+-const replacement = decide("replacement drops only the old share", thread, {
+-  ...open,
+-  shareId: "share:two",
+-}).ok;
+-compare(
+-  "replacement releases only pending files",
+-  request("release", { before: thread.guestShare, after: replacement.guestShare }),
+-);
++const replace = { ...open, shareId: "share:two" };
++const refused = decide("replacement refuses waiting messages", thread, replace);
++NodeAssert.match(JSON.stringify(refused.error), /Answer or dismiss waiting guest messages/);
+ compare(
+   "close releases waiting files",
+   request("release", { before: thread.guestShare, after: null }),
+ );
++let resolved = thread;
++for (const guestMessageId of ["third", "fourth"]) {
++  resolved = decide("dismiss before replacing an active share", resolved, {
++    type: "thread.guest-message.dismiss",
++    guestMessageId,
++  }).ok;
++}
++const replacement = decide("replacement succeeds after every waiting message is resolved", resolved, replace).ok;
++compare(
++  "replacement releases only files still owned by the old share",
++  request("release", { before: resolved.guestShare, after: replacement.guestShare }),
++);
+ const closed = decide("close current share", thread, { type: "thread.guest-share.close" }).ok;
+ decide(
+   "closing twice preserves timestamp and identity",
+diff --git a/tools/check-guest-share.mjs b/tools/check-guest-share.mjs
+index 55724c77f552fd9be71c5804dee358c3a4074423..9546774f43678386346c64dd38d21db2a7d4ba36 100644
+--- a/tools/check-guest-share.mjs
++++ b/tools/check-guest-share.mjs
+@@ -211,7 +211,7 @@ for (const start of [initial(), { ...initial(), guestShare: null }]) {
+ }
+ decide("archived threads cannot open a share", { ...initial(), archivedAt: now }, open());
+ decide(
+-  "reopening preserves pending guest messages",
++  "reopening refuses a share with pending guest messages",
+   withShare(
+     share([
+       message("waiting", "pending", [file("waiting-file", 1)]),
+@@ -298,19 +298,32 @@ add("old link cannot cancel a replacement share", {
+   guest: { ...sent.guest, shareId: "old-link" },
+   now,
+ });
+-thread = decide(
+-  "replace link drops waiting files and earlier guest",
++const refusedReplacement = decide(
++  "replacement keeps waiting messages and attachments",
+   thread,
+   open({ shareId: "share:two" }),
+   now + 12,
++);
++NodeAssert.match(refusedReplacement.error, /Answer or dismiss waiting guest messages/);
++thread = decide(
++  "dismiss the remaining pending message before replacing its link",
++  thread,
++  { type: "thread.guest-message.dismiss", guestMessageId: "third" },
++  now + 13,
++).ok;
++thread = decide(
++  "replace the link after waiting messages are resolved",
++  thread,
++  open({ shareId: "share:two" }),
++  now + 15,
+ ).ok;
+ decide("old link cannot submit into new share", thread, submit("stale"));
+-thread = decide("close current share", thread, { type: "thread.guest-share.close" }, now + 13).ok;
++thread = decide("close current share", thread, { type: "thread.guest-share.close" }, now + 16).ok;
+ decide(
+   "closing twice does not stamp a new update",
+   thread,
+   { type: "thread.guest-share.close" },
+-  now + 14,
++  now + 17,
+ );
+ 
+ for (const settledOverride of [null, "active", "settled"]) {
+diff --git a/tools/check-lust.py b/tools/check-lust.py
+index 9001612a997f25f75754297da2d7f9b0a5aebf85..af2bf86078aa07cc7ed3f89292b603cfbb9e6cec 100755
+--- a/tools/check-lust.py
++++ b/tools/check-lust.py
+@@ -73,7 +73,9 @@ def source_hashes() -> dict[str, str]:
+               ROOT / "tools/server-test-runtime/package.json",
+               ROOT / "tools/server-test-runtime/package-lock.json",
+               ROOT / "upstream.lock.json", Path(__file__).resolve(), PIN_FILE]
+-    files += [REPO / "apps/server/src/orchestration-v2/NativeDispatchFacts.ts",
++    files += [REPO / "apps/server/src/guest/guest_uploads.rs",
++              REPO / "apps/server/src/provider/provider_update_verification.rs",
++              REPO / "apps/server/src/orchestration-v2/NativeDispatchFacts.ts",
+               REPO / "apps/server/src/orchestration-v2/NativeDispatchPolicy.ts",
+               REPO / "apps/server/src/orchestration-v2/NativeCommandPolicy.ts",
+               REPO / "apps/server/src/orchestration-v2/NativeGuestShare.ts",
+@@ -88,6 +90,7 @@ def source_hashes() -> dict[str, str]:
+               REPO / "apps/server/src/textGeneration/CodexTextGeneration.ts",
+               REPO / "apps/server/src/textGeneration/NativeCodexTextGeneration.ts",
+               REPO / "apps/server/src/provider/codexLaunchArgs.ts",
++              REPO / "apps/server/src/provider/CodexProvider.ts",
+               REPO / "apps/server/src/codexModelOptions.ts",
+               REPO / "packages/provider-core/src/server/textGenerationOperations.ts",
+               REPO / "packages/provider-core/src/server/textGenerationUtils.ts",
+@@ -127,6 +130,7 @@ def source_hashes() -> dict[str, str]:
+                  "packages/provider-core/src/server/collectStreamText.ts",
+                  "apps/server/src/textGeneration/CodexTextGeneration.ts",
+                  "apps/server/src/provider/codexLaunchArgs.ts",
++                 "apps/server/src/provider/CodexProvider.ts",
+                  "apps/server/src/codexModelOptions.ts",
+                  "packages/provider-core/src/server/textGenerationOperations.ts",
+                  "packages/provider-core/src/server/textGenerationUtils.ts",
+@@ -143,6 +147,33 @@ def source_hashes() -> dict[str, str]:
+     return hashes
+ 
+ 
++def render_unit_tests(output: Path) -> None:
++    # The Lust test frontend accepts a single source file. Keep module names
++    # and exact bodies so crate-relative imports retain their normal meaning.
++    library = ROOT / "crates/core/src/lib.rs"
++    declarations = re.findall(r'(?m)^(?:#\[path = "([^"]+)"\]\n)?pub mod (\w+);$',
++                              library.read_text())
++    sources = {
++        name: (library.parent / (relative or f"{name}.rs")).read_bytes()
++        for relative, name in declarations
++    }
++    needed = {name for name, body in sources.items() if re.search(rb"#\[\s*test\s*\]", body)}
++    if not needed:
++        raise RuntimeError("Core has no unit test modules")
++    pending = sorted(needed)
++    while pending:
++        module = pending.pop()
++        for reference in re.findall(rb"\bcrate::(\w+)", sources[module]):
++            dependency = reference.decode("ascii")
++            if dependency in sources and dependency not in needed:
++                needed.add(dependency)
++                pending.append(dependency)
++    output.write_bytes(b"".join(
++        f"mod {module} {{\n".encode() + sources[module] + b"\n}\n"
++        for module in sorted(needed)
++    ))
++
++
+ def test_summary(output: str) -> dict:
+     records = [json.loads(line) for line in output.splitlines() if line.strip()]
+     summaries = [entry for entry in records if entry.get("kind") == "summary"]
+@@ -232,17 +263,12 @@ def main() -> int:
+             run([str(lust), "check", "crates/core/src/lib.rs", "--manifest-path",
+                  "crates/core/Cargo.toml", "--lib", "--package", "t3_code_ls_core", "--json"],
+                 cwd=ROOT, env=env, receipt=receipt, name="check core with Lust")
+-            # Lust's test harness rejects file modules. Execute each original
+-            # module containing inline unit tests, without rewriting the source.
+-            test_files = [path for path in sorted((ROOT / "crates/core/src").rglob("*.rs"))
+-                          if re.search(r"#\[\s*test\s*\]", path.read_text())]
+-            if not test_files:
+-                raise RuntimeError("Core has no unit test roots")
+-            receipt["unit_tests"] = []
+-            for path in test_files:
+-                result = run([str(lust), "test", str(path), "--json"], cwd=ROOT, env=env,
+-                             receipt=receipt, name=f"test {path.name} with Lust")
+-                receipt["unit_tests"].append(test_summary(result.stdout))
++            unit_tests = work / "core-tests.rs"
++            render_unit_tests(unit_tests)
++            receipt["unit_test_source_sha256"] = sha256(unit_tests)
++            result = run([str(lust), "test", str(unit_tests), "--json"], cwd=ROOT,
++                         env=env, receipt=receipt, name="test core modules with Lust")
++            receipt["unit_tests"] = [test_summary(result.stdout)]
+             generation_checks = work / "generation-checks-lust"
+             run([str(lust), "build", "crates/core/examples/generation_checks.rs",
+                  "--manifest-path", "crates/core/Cargo.toml", "--bin", "generation_checks",
+@@ -251,15 +277,14 @@ def main() -> int:
+             generation_result = run([str(generation_checks)], cwd=ROOT, env=env,
+                                     receipt=receipt, name="execute every Lust generation assertion")
+             generation_summary = test_summary(generation_result.stdout)
+-            if generation_summary["total"] != 5:
+-                raise RuntimeError("Lust did not execute all five generation assertion cases")
++            if generation_summary["total"] != 6:
++                raise RuntimeError("Lust did not execute all six generation assertion cases")
+             receipt["generation_assertions"] = generation_summary
+             receipt["generation_assertions_binary_sha256"] = sha256(generation_checks)
+             receipt["compiler_test_harness_boundary"] = (
+-                "The pinned single-file test harness cannot import sibling crate modules. "
+-                "Five generation cases retain Cargo test coverage and run through an unchanged "
+-                "Lustr-built example importing the real core; they are counted separately from "
+-                "the test-harness unit cases."
++                "The single-file test harness compiles the original core module bodies in "
++                "their module scopes. The six generation cases run through the Lust-built "
++                "example importing the real core and are counted separately."
+             )
+             print(generation_result.stdout, end="")
+             # --bin selects each example by its Cargo target name in this
+diff --git a/tools/check-maintenance-runtime.mjs b/tools/check-maintenance-runtime.mjs
+index e67d78a8c04066de7fb1beaa9db2cd897460841b..eb14aae993a85d9b3ed226b89f6eafa804506d6a 100644
+--- a/tools/check-maintenance-runtime.mjs
++++ b/tools/check-maintenance-runtime.mjs
+@@ -166,7 +166,10 @@ const observedWrapper = { version: 1, ok: { kind: "observe", request: wrapper.re
+ const afterWrapper = { ...pending, observations: [wrapper] };
+ const macPorts = { request: { kind: "macPortsOwner" }, result: null };
+ const observedMacPorts = { version: 1, ok: { kind: "observe", request: macPorts.request } };
+-const completed = { ...pending, observations: [wrapper, macPorts] };
++const afterMacPorts = { ...pending, observations: [wrapper, macPorts] };
++const volta = { request: { kind: "voltaPackage" }, result: false };
++const observedVolta = { version: 1, ok: { kind: "observe", request: volta.request } };
++const completed = { ...pending, observations: [...afterMacPorts.observations, volta] };
+ const completedResponse = {
+   ...terminal,
+   ok: {
+@@ -174,11 +177,15 @@ const completedResponse = {
+     capabilities: { ...terminal.ok.capabilities, installPath: context.realCommandPath },
+   },
+ };
+-NodeAssert.deepEqual(succeeded(frame(pending) + frame(afterWrapper) + frame(completed)), [
+-  observedWrapper,
+-  observedMacPorts,
+-  completedResponse,
+-]);
++NodeAssert.deepEqual(
++  succeeded(frame(pending) + frame(afterWrapper) + frame(afterMacPorts) + frame(completed)),
++  [observedWrapper, observedMacPorts, observedVolta, completedResponse],
++);
++rejected("EOF while awaiting Volta evidence", frame(afterMacPorts), { previous: [observedVolta] });
++rejected(
++  "Volta evidence must be boolean",
++  frame({ ...completed, observations: [wrapper, macPorts, { ...volta, result: null }] }),
++);
+ NodeAssert.deepEqual(succeeded(frame(completed)), [completedResponse]);
+ rejected("EOF with unresolved observation", frame(pending), { previous: [observedWrapper] });
+ rejected("invalid second frame", frame(pending) + "{\n", { previous: [observedWrapper] });
+@@ -333,7 +340,7 @@ rejected(
+ 
+ const maximumWrapper = {
+   ...completed,
+-  observations: [{ ...wrapper, result: "x".repeat(16 * 1024) }, macPorts],
++  observations: [{ ...wrapper, result: "x".repeat(16 * 1024) }, macPorts, volta],
+ };
+ NodeAssert.deepEqual(succeeded(frame(maximumWrapper)), [completedResponse]);
+ rejected(
+@@ -342,7 +349,7 @@ rejected(
+   { category: "input limit exceeded" },
+ );
+ NodeAssert.deepEqual(
+-  succeeded(frame({ ...completed, observations: [{ ...wrapper, result: "\0" }, macPorts] })),
++  succeeded(frame({ ...completed, observations: [{ ...wrapper, result: "\0" }, macPorts, volta] })),
+   [completedResponse],
+ );
+ const maximumListing = " ".repeat(256 * 1024 - 2) + "{}";
+@@ -446,7 +453,7 @@ const amplified = {
+       hasEnv: false,
+     },
+   },
+-  observations: [wrapper, macPorts],
++  observations: afterMacPorts.observations,
+ };
+ NodeAssert.ok(Buffer.byteLength(frame(amplified)) < maximumBytes);
+ rejected("output command and args amplification", frame(amplified), {
+diff --git a/tools/check-permissions.mjs b/tools/check-permissions.mjs
+index 5fa220198251151f52fa2f982a36b3378cdc783c..152570e203dd7fc8fdf4c3f2aee031261927a2f8 100644
+--- a/tools/check-permissions.mjs
++++ b/tools/check-permissions.mjs
+@@ -15,7 +15,7 @@ function section(start, end) {
+ }
+ 
+ const constants = [...source.matchAll(/^(?:export )?const (Auth\w+Scope) = "([^"]+)" as const;/gm)];
+-NodeAssert.equal(constants.length, 17, "Review new upstream permission vocabulary before porting");
++NodeAssert.equal(constants.length, 18, "Review new upstream permission vocabulary before porting");
+ const declarations = constants
+   .map((match) => `const ${match[1]} = ${JSON.stringify(match[2])};`)
+   .join("\n");
+@@ -51,6 +51,7 @@ const all = [
+   "access:write",
+   "relay:read",
+   "relay:write",
++  "relay:configure",
+ ];
+ NodeAssert.deepEqual(new Set(all), new Set(constants.map((match) => match[2])));
+ 
+diff --git a/tools/check-provider-adapter.mjs b/tools/check-provider-adapter.mjs
+index ba367fa5458b37e9bc95cf5609582e7507a8c10c..d1b319fb4364c9fcde666f1f96c4252453800adc 100644
+--- a/tools/check-provider-adapter.mjs
++++ b/tools/check-provider-adapter.mjs
+@@ -56,6 +56,7 @@ await NodeFSP.writeFile(
+   peer,
+   `#!${process.execPath}
+ import { appendFileSync, writeFileSync } from "node:fs";
++import { spawn } from "node:child_process";
+ import { pathToFileURL } from "node:url";
+ writeFileSync(process.env.T3LS_ADAPTER_AUDIT, JSON.stringify({
+   pid: process.pid, ppid: process.ppid, cwd: process.cwd(), argv: process.argv.slice(2),
+@@ -72,6 +73,13 @@ if (process.argv[2] === "--version") {
+ } else if (process.env.T3LS_ADAPTER_MODE === "exit") {
+   process.stderr.write("Error: synthetic Codex startup failure\\n", () => process.exit(7));
+ } else if (["status", "hold"].includes(process.env.T3LS_ADAPTER_MODE)) {
++  if (process.env.T3LS_ADAPTER_STARTUP_DONE) {
++    spawn(process.execPath, [
++      "-e",
++      "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], String(process.ppid)), 900)",
++      process.env.T3LS_ADAPTER_STARTUP_DONE,
++    ], { stdio: "ignore" });
++  }
+   let pending = "";
+   process.stdin.setEncoding("utf8");
+   process.stdin.on("data", (chunk) => {
+@@ -206,12 +214,26 @@ function failure(exit) {
+   return Cause.squash(exit.cause);
+ }
+ 
++function isDead(pid) {
++  try {
++    process.kill(pid, 0);
++    return false;
++  } catch (error) {
++    if (error.code === "ESRCH") return true;
++    throw error;
++  }
++}
++
+ function assertDead(pid) {
+-  NodeAssert.throws(
+-    () => process.kill(pid, 0),
+-    (error) => error.code === "ESRCH",
+-    `Owned process ${pid} survived its Effect scope`,
+-  );
++  NodeAssert.ok(isDead(pid), `Owned process ${pid} survived its Effect scope`);
++}
++
++async function waitForProbeCleanup(pid) {
++  const deadline = performance.now() + 5_000;
++  while (!isDead(pid) && performance.now() < deadline) {
++    await new Promise((resolve) => setTimeout(resolve, 25));
++  }
++  assertDead(pid);
+ }
+ 
+ function assertClosed(observation, audit) {
+@@ -518,9 +540,33 @@ try {
+         NodeAssert.equal(observation.handles.length, 1);
+         const audit = JSON.parse(await NodeFSP.readFile(auditPath, "utf8"));
+         NodeAssert.equal(audit.ppid, observation.handles[0].pid);
++        await waitForProbeCleanup(observation.handles[0].pid);
+         assertClosed(observation, audit);
+       },
+     );
++    await check("native status waits for startup descendants before reaping app-server", async () => {
++      const auditPath = NodePath.join(temporary, `audit-${nextAudit++}`);
++      const startupDone = `${auditPath}-startup-done`;
++      const observation = observe({ selected: executable });
++      const result = value(
++        await run(
++          CodexProvider.checkCodexProviderStatus(
++            settings(),
++            undefined,
++            environment(auditPath, {
++              T3LS_ADAPTER_MODE: "status",
++              T3LS_ADAPTER_STARTUP_DONE: startupDone,
++            }),
++          ),
++          observation,
++        ),
++      );
++      NodeAssert.equal(result.auth.status, "unauthenticated");
++      const audit = JSON.parse(await NodeFSP.readFile(auditPath, "utf8"));
++      await waitForProbeCleanup(audit.ppid);
++      NodeAssert.equal(Number(await NodeFSP.readFile(startupDone, "utf8")), audit.pid);
++      assertClosed(observation, audit);
++    });
+     for (const selection of [
+       {
+         name: "explicit upstream Linux",
+@@ -551,26 +597,25 @@ try {
+               observation,
+             ),
+           );
+-          const originalSelected = selection.selected === undefined;
+           NodeAssert.equal(result.status, "error");
+           NodeAssert.equal(result.installed, true);
+           NodeAssert.match(result.message, /synthetic Codex startup failure/);
+-          NodeAssert.equal(result.version, originalSelected ? "0.159.0" : null);
+-          NodeAssert.equal(observation.handles.length, originalSelected ? 2 : 1);
++          NodeAssert.equal(result.version, "0.159.0");
++          NodeAssert.equal(observation.handles.length, 2);
+           const invocations = (await NodeFSP.readFile(invocationsPath, "utf8"))
+             .trim()
+             .split("\n")
+             .map((line) => JSON.parse(line));
+           NodeAssert.deepEqual(invocations, [
+             ["app-server", "-c", "thread_unload_delay_secs=0", "--fixture", "space argument"],
+-            ...(originalSelected ? [["--version"]] : []),
++            ["--version"],
+           ]);
+           assertClosed(observation, JSON.parse(await NodeFSP.readFile(auditPath, "utf8")));
+         },
+       );
+     }
+     await check(
+-      "configured launcher exit never falls back to original version command",
++      "configured launcher failure does not run the provider directly",
+       async () => {
+         const broken = NodePath.join(temporary, "broken-launcher");
+         await NodeFSP.writeFile(broken, `#!${process.execPath}\nprocess.exit(7);\n`, {
+@@ -585,7 +630,7 @@ try {
+           ),
+         );
+         NodeAssert.equal(result.status, "error");
+-        NodeAssert.equal(observation.handles.length, 1);
++        NodeAssert.equal(observation.handles.length, 2);
+         await NodeAssert.rejects(NodeFSP.readFile(auditPath), (error) => error.code === "ENOENT");
+         assertClosed(observation);
+       },

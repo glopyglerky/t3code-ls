@@ -1,0 +1,122 @@
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index f98b7076b340ea6b74cce5293ecbad638672a0c9..4fa13d375f65e89f45d81c2f9247043c1ae814db 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -1062,10 +1062,16 @@ async fn query(session: &mut Session, input: ProjectionShellQuery) -> Result<Val
+         },
+         ProjectionShellQuery::ActiveThreads { project_id } => {
+             let mut result = Vec::new();
++            let by_project = project_id.is_some();
+             let mut active = shell_threads(session, None, &ShellOptions {
+                 location: Some("active".into()), project_id, ..Default::default()
+             }).await?;
+-            active.sort_by_key(|row| row.order);
++            // SQLite's active index walks updated_at then thread_id. A project
++            // lookup uses the project/updated_at index, whose ties use rowid.
++            if by_project {
++                active.sort_by(|a, b| a.col("updated_at").cmp(&b.col("updated_at"))
++                    .then_with(|| a.order.cmp(&b.order)));
++            }
+             for row in active {
+                 let payload: Value = serde_json::from_str(&full(session, THREADS, &row).await?)
+                     .map_err(|_| Error::IncompatibleStore)?;
+diff --git a/tools/check-omdb-startup.mjs b/tools/check-omdb-startup.mjs
+index 6a0d487bacae85fc33d4bab9234ff63a03e539ac..115a33a2d80d158e036d7a62cd81d128b25b1469 100644
+--- a/tools/check-omdb-startup.mjs
++++ b/tools/check-omdb-startup.mjs
+@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import * as NativeOwnership from "../apps/server/src/persistence/NativeServerOwnershipLock.ts";
+ import { persistServerRuntimeState } from "../apps/server/src/serverRuntimeState.ts";
+ import * as Omdb from "../apps/server/src/persistence/Omdb.ts";
++import currentSchema from "../apps/server/src/persistence/omdb-schema.json" with { type: "json" };
+ import { createFixture } from "./database-fixture.mjs";
+ import { createMigratedSqlite, hash, nativeRequest, withSqlite } from "./redb-domain-fixture.mjs";
+ import {
+@@ -64,8 +65,7 @@ try {
+         { operation: "application_migrations" },
+         Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+       );
+-      NodeAssert.equal(migrations.length, 91);
+-      NodeAssert.equal(migrations.at(-1).id, "91");
++      NodeAssert.deepEqual(migrations, currentSchema.migrations);
+       const locks = yield* NativeOwnership.make(executable);
+       yield* locks.acquire(NodePath.join(fixture.root, "server-owner.sqlite"));
+     }),
+diff --git a/tools/check-redb-projection-records.mjs b/tools/check-redb-projection-records.mjs
+index 04bbd443daca05c37f7f3fccdae2afd08dfe200b..991191d982a305adc84dc7f6aa96789584285012 100644
+--- a/tools/check-redb-projection-records.mjs
++++ b/tools/check-redb-projection-records.mjs
+@@ -598,10 +598,18 @@ const exercise = Effect.fn("fixture.projectionRecords.exercise")(function ({
+       9,
+       "Compaction does not narrow run metadata",
+     );
+-    NodeAssert.equal(
+-      result.afterCompaction.turnItems.length,
+-      2,
+-      "Compaction does not narrow turn items",
++    NodeAssert.deepEqual(
++      result.afterCompaction.turnItems,
++      [],
++      "Compacted prompt reads omit completed compaction items",
++    );
++    result.compactionItemsOnly = yield* read(compactedThread, ["turnItems"], {
++      sinceLastCompaction,
++    });
++    NodeAssert.deepEqual(
++      ids(result.compactionItemsOnly.turnItems),
++      ["item:compacted:boundary", "item:compacted:rolled"],
++      "An explicit item-only read retains the compaction records",
+     );
+     for (const field of ["attempts", "nodes", "messages", "providerTurns"]) {
+       NodeAssert.equal(result.afterCompaction[field].length, 8);
+diff --git a/tools/check-redb-projection-shells.mjs b/tools/check-redb-projection-shells.mjs
+index df3fc52329616b782c61521d3e88f2649f3d7373..658d790512beffde73169cdda9ca0e06b0da6872 100644
+--- a/tools/check-redb-projection-shells.mjs
++++ b/tools/check-redb-projection-shells.mjs
+@@ -748,6 +748,7 @@ const exercise = Effect.fn("checkRedbProjectionShells.exercise")(function* ({
+   result.activeIndex = yield* store.listActiveShellIndex();
+   result.activeThreads = yield* store.listActiveThreads();
+   result.projectActiveThreads = yield* store.listActiveThreads("project:second");
++  result.projectMainActiveThreads = yield* store.listActiveThreads("project:main");
+   result.missingProjectActiveThreads = yield* store.listActiveThreads("project:missing");
+   NodeAssert.ok(result.activeThreads.some((row) => row.id === "thread:subagent"));
+   NodeAssert.ok(result.activeThreads.some((row) => row.id === "thread:side"));
+diff --git a/tools/omdb-schema-upgrade-fixture.mjs b/tools/omdb-schema-upgrade-fixture.mjs
+index 9602dbef230bb4055a6c679a3d48471f46a82dd3..d4714003e8bf6aed6e9656def94ba3f31566c078 100644
+--- a/tools/omdb-schema-upgrade-fixture.mjs
++++ b/tools/omdb-schema-upgrade-fixture.mjs
+@@ -537,10 +537,17 @@ export async function verifyNativeSchema88Upgrade(executable) {
+           yield* database.request({ operation: "application_migrations" }, migrationsSchema),
+           currentSchema.migrations,
+         );
++        const expected = structuredClone(expectedRows);
++        for (const { row } of expected.projection_projects) {
++          row.tracked_folders_json = { type: "text", value: "[]" };
++        }
++        for (const { row } of expected.orchestration_v2_projection_turn_items) {
++          row.inline_work_output = { type: "integer", value: "0" };
++        }
+         NodeAssert.deepEqual(
+           yield* readRows(client),
+-          expectedRows,
+-          "index-only upgrade preserves every application row",
++          expected,
++          "The full upgrade preserves application rows and supplies the new column defaults",
+         );
+         const count = yield* client.get("orchestration_v2_projection_turn_item_counts", [
+           ...textKey(rootThread),
+@@ -549,8 +556,13 @@ export async function verifyNativeSchema88Upgrade(executable) {
+         NodeAssert.equal(
+           count.item_count.value,
+           "2",
+-          "migration 89 must not repeat the count backfill",
++          "The upgrade must preserve the existing per-run count",
++        );
++        const total = yield* client.get(
++          "orchestration_v2_projection_thread_item_counts",
++          textKey(rootThread),
+         );
++        NodeAssert.equal(total.item_count.value, "3", "Migration 102 includes the runless item");
+         const shellIds = (options) =>
+           client
+             .request(

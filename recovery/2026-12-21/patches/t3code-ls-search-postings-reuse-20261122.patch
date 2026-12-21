@@ -1,0 +1,104 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index 9e1573a84560edc3d6e86867f21fa4f250b16242..3acfb5e85d4ba0700aa977aac7cfe88a41956961 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -713,7 +713,7 @@ async fn direct_next_document(
+     catalog: &ApplicationCatalog,
+     term: &str,
+     maximum: i64,
+-) -> Result<Option<i64>> {
++) -> Result<Option<(i64, Positions)>> {
+     let prefix = live_term_prefix(catalog, term);
+     let start = live_posting_key(catalog, term, maximum);
+     let Some((key, bytes)) = tx.scan(&start, &prefix_end(&prefix), 1).await?.pop() else {
+@@ -742,7 +742,7 @@ async fn direct_next_document(
+     {
+         return Err(Error::IncompatibleStore);
+     }
+-    Ok(Some(rowid))
++    Ok(Some((rowid, posting.positions)))
+ }
+ 
+ async fn bucket_next_document(
+@@ -783,20 +783,32 @@ async fn bucket_next_document(
+     }
+ }
+ 
++struct SearchPosting {
++    rowid: i64,
++    positions: Option<Positions>,
++}
++
+ async fn next_document(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
+     term: &str,
+     maximum: i64,
+-) -> Result<Option<i64>> {
+-    Ok([
+-        legacy_next_document(tx, catalog, term, maximum).await?,
+-        direct_next_document(tx, catalog, term, maximum).await?,
+-        bucket_next_document(tx, catalog, term, maximum).await?,
+-    ]
+-    .into_iter()
+-    .flatten()
+-    .max())
++) -> Result<Option<SearchPosting>> {
++    let legacy = legacy_next_document(tx, catalog, term, maximum).await?;
++    let direct = direct_next_document(tx, catalog, term, maximum).await?;
++    let bucket = bucket_next_document(tx, catalog, term, maximum).await?;
++    let rowid = [legacy, direct.as_ref().map(|(rowid, _)| *rowid), bucket]
++        .into_iter()
++        .flatten()
++        .max();
++    // The direct lookup already validated the stored positions and the
++    // owning document. Other layouts still resolve through the old path.
++    Ok(rowid.map(|rowid| SearchPosting {
++        rowid,
++        positions: direct
++            .filter(|(found, _)| *found == rowid)
++            .map(|(_, positions)| positions),
++    }))
+ }
+ 
+ async fn positions(
+@@ -906,26 +918,32 @@ async fn matching_documents(
+     let mut result = Vec::new();
+     loop {
+         let mut aligned = true;
++        let mut indexed = BTreeMap::new();
+         for term in &terms {
+             let Some(found) = next_document(tx, catalog, term, maximum).await? else {
+                 return Ok(result);
+             };
+-            if found != maximum {
+-                maximum = found;
++            if found.rowid != maximum {
++                maximum = found.rowid;
+                 aligned = false;
+             }
++            indexed.insert(*term, found.positions);
+         }
+         if !aligned {
+             continue;
+         }
+-        let mut indexed = BTreeMap::new();
+-        for term in &terms {
+-            indexed.insert(*term, positions(tx, catalog, term, maximum).await?);
++        let mut resolved = BTreeMap::new();
++        for (term, observed) in indexed {
++            let positions = match observed {
++                Some(positions) => positions,
++                None => positions(tx, catalog, term, maximum).await?,
++            };
++            resolved.insert(term, positions);
+         }
+         let matches = phrases.iter().all(|phrase| {
+-            let mut starts = indexed[phrase[0].as_str()].clone();
++            let mut starts = resolved[phrase[0].as_str()].clone();
+             for (offset, term) in phrase.iter().enumerate().skip(1) {
+-                starts = intersect(&starts, &indexed[term.as_str()], offset as u64);
++                starts = intersect(&starts, &resolved[term.as_str()], offset as u64);
+                 if starts.is_empty() {
+                     break;
+                 }

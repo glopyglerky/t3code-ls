@@ -1,0 +1,150 @@
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index 159dbac9079b9cdc34d98da9f3c26841f3a2f0ae..b405bc5f92a917e388ef275a7eef407e6bfb423e 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -202,12 +202,57 @@ fn validate_tables(transaction: &ReadTransaction) -> Result<()> {
+     Ok(())
+ }
+ 
++const OPEN_READ_WINDOW: u64 = 64 * 1024;
++
++#[derive(Debug, Default)]
++struct OpenReadWindow {
++    start: u64,
++    bytes: Vec<u8>,
++}
++
++impl OpenReadWindow {
++    fn read(&mut self, file: &impl StorageBackend, offset: u64, out: &mut [u8]) -> io::Result<()> {
++        let length = out.len() as u64;
++        if let Some(relative) = offset.checked_sub(self.start)
++            && let Some(end) = relative.checked_add(length)
++            && end <= self.bytes.len() as u64
++        {
++            out.copy_from_slice(&self.bytes[relative as usize..end as usize]);
++            return Ok(());
++        }
++        let aligned = offset / OPEN_READ_WINDOW * OPEN_READ_WINDOW;
++        let relative = offset - aligned;
++        let Some(end) = relative.checked_add(length) else {
++            return file.read(offset, out);
++        };
++        if end > OPEN_READ_WINDOW {
++            return file.read(offset, out);
++        }
++        // The optimization must not fail an otherwise readable range when an
++        // adjacent page or the uncommitted end of the file cannot be read.
++        let available = file.len().unwrap_or(0).saturating_sub(aligned);
++        let count = available.min(OPEN_READ_WINDOW);
++        if end > count {
++            return file.read(offset, out);
++        }
++        self.bytes.resize(count as usize, 0);
++        if file.read(aligned, &mut self.bytes).is_err() {
++            self.bytes.clear();
++            return file.read(offset, out);
++        }
++        self.start = aligned;
++        out.copy_from_slice(&self.bytes[relative as usize..end as usize]);
++        Ok(())
++    }
++}
++
+ #[derive(Debug)]
+ struct OpenLocks {
+     opening: AtomicBool,
+     writer_acquired: AtomicBool,
+     busy: AtomicBool,
+     mutated: AtomicBool,
++    read_window: Mutex<OpenReadWindow>,
+ }
+ 
+ /// redb takes the writer lock while opening a writable multi-process handle.
+@@ -274,6 +319,16 @@ impl StorageBackend for NonblockingOpen {
+         Ok(length)
+     }
+     fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
++        // Pinned omdb holds the writer lock throughout its checked open.
++        // Use the window only before the first possible modification and while
++        // that open owns the lock. All normal file operations stay direct.
++        if self.locks.opening.load(Ordering::Acquire)
++            && self.locks.writer_acquired.load(Ordering::Acquire)
++            && let Ok(mut window) = self.locks.read_window.lock()
++            && !self.locks.mutated.load(Ordering::Acquire)
++        {
++            return window.read(&self.file, offset, out);
++        }
+         self.file.read(offset, out)
+     }
+     fn set_len(&self, length: u64) -> io::Result<()> {
+@@ -353,12 +408,16 @@ fn checked_open(path: &Path, identity: &same_file::Handle) -> Result<Database> {
+         writer_acquired: AtomicBool::new(false),
+         busy: AtomicBool::new(false),
+         mutated: AtomicBool::new(false),
++        read_window: Mutex::new(OpenReadWindow::default()),
+     });
+     let result = builder().create_with_backend(NonblockingOpen {
+         file,
+         locks: locks.clone(),
+     });
+     locks.opening.store(false, Ordering::Release);
++    if let Ok(mut window) = locks.read_window.lock() {
++        *window = OpenReadWindow::default();
++    }
+     result.map_err(|error| {
+         if locks.busy.load(Ordering::Acquire) && !locks.mutated.load(Ordering::Acquire) {
+             Error::WriterBusy
+@@ -2047,6 +2106,7 @@ mod tests {
+                 writer_acquired: AtomicBool::new(false),
+                 busy: AtomicBool::new(false),
+                 mutated: AtomicBool::new(false),
++                read_window: Mutex::new(OpenReadWindow::default()),
+             }),
+         };
+         let peer = redb::backends::FileBackend::new(open_file()).unwrap();
+@@ -2082,6 +2142,45 @@ mod tests {
+         outcome.unwrap();
+     }
+ 
++    #[test]
++    fn checked_open_read_window_keeps_exact_ranges_across_tail_and_mutation() {
++        let file = tempfile::tempfile().unwrap();
++        let count = OPEN_READ_WINDOW as usize + 32;
++        let bytes: Vec<u8> = (0..count).map(|position| (position % 251) as u8).collect();
++        let backend = NonblockingOpen {
++            file: redb::backends::FileBackend::new(file).unwrap(),
++            locks: Arc::new(OpenLocks {
++                opening: AtomicBool::new(true),
++                writer_acquired: AtomicBool::new(false),
++                busy: AtomicBool::new(false),
++                mutated: AtomicBool::new(false),
++                read_window: Mutex::new(OpenReadWindow::default()),
++            }),
++        };
++        backend.file.set_len(count as u64).unwrap();
++        backend.file.write(0, &bytes).unwrap();
++        backend
++            .lock_range(Bound::Included(2048), Bound::Included(2048))
++            .unwrap();
++        let mut output = [0; 8];
++        backend.read(0, &mut output).unwrap();
++        assert_eq!(output, bytes[..8]);
++        backend.read(17, &mut output).unwrap();
++        assert_eq!(output, bytes[17..25]);
++        let crossing = OPEN_READ_WINDOW as usize - 4;
++        backend.read(crossing as u64, &mut output).unwrap();
++        assert_eq!(output, bytes[crossing..crossing + 8]);
++        backend.read(count as u64 - 8, &mut output).unwrap();
++        assert_eq!(output, bytes[count - 8..]);
++        assert!(backend.read(count as u64 - 4, &mut output).is_err());
++        backend.write(count as u64 - 8, &[249; 8]).unwrap();
++        backend.read(count as u64 - 8, &mut output).unwrap();
++        assert_eq!(output, [249; 8]);
++        backend
++            .unlock_range(Bound::Included(2048), Bound::Included(2048))
++            .unwrap();
++    }
++
+     #[tokio::test]
+     async fn stale_key_and_range_observations_cannot_commit() {
+         let fixture = TestFixture::start().await;

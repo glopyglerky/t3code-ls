@@ -1,0 +1,76 @@
+diff --git a/apps/server/src/persistence/Omdb.ts b/apps/server/src/persistence/Omdb.ts
+index 983dc642613bbb86aceaf1b5481b4fb05f177dfb..93fa518af843788785541e8d06ace6b9f7eb05ac 100644
+--- a/apps/server/src/persistence/Omdb.ts
++++ b/apps/server/src/persistence/Omdb.ts
+@@ -249,6 +249,7 @@ export const make = Effect.fn("Omdb.make")(
+         client.prepareReceipts,
+         client.preparePositions,
+         client.prepareProjects,
++        client.prepareTaskFolders,
+         client.prepareProjections,
+         client.prepareOutbox,
+         client.prepareViewedFiles,
+diff --git a/apps/server/src/persistence/RedbClient.ts b/apps/server/src/persistence/RedbClient.ts
+index 41cd8e9d2ba656fd453ad98a9660fe8dc40c5a3f..b0c25cda4bbf269d20c17f283bd145fcb1d4d18c 100644
+--- a/apps/server/src/persistence/RedbClient.ts
++++ b/apps/server/src/persistence/RedbClient.ts
+@@ -554,7 +554,10 @@ export const make = Effect.gen(function* () {
+     }),
+     prepareTaskFolders: Effect.gen(function* () {
+       yield* outsideTransaction;
+-      return yield* database.request({ operation: "application_task_folders_prepare" }, Prepared);
++      return yield* database.request(
++        { operation: "application_task_folders_prepare" },
++        Schema.Struct({ ...Prepared.fields, after: Schema.NullOr(Schema.String) }),
++      );
+     }),
+     prepareProjects: Effect.gen(function* () {
+       yield* outsideTransaction;
+diff --git a/tools/check-omdb-production.mjs b/tools/check-omdb-production.mjs
+index 8c69da23a992b0352d336d2b23fab11f6ccc8212..5ff9d1bba2583d0a10e8884c7be47d22669bffbc 100644
+--- a/tools/check-omdb-production.mjs
++++ b/tools/check-omdb-production.mjs
+@@ -44,6 +44,7 @@ const Config = await import("../apps/server/src/config.ts");
+ const Projection = await import("../apps/server/src/orchestration-v2/ProjectionStore.ts");
+ const Sink = await import("../apps/server/src/orchestration-v2/EventSink.ts");
+ const Search = await import("../apps/server/src/orchestration-v2/ThreadSearch.ts");
++const TaskFolders = await import("../apps/server/src/workspace/TaskFolderStore.ts");
+ const Sessions = await import("../apps/server/src/persistence/AuthSessions.ts");
+ const decodeCreateAuthSessionInput = Schema.decodeUnknownSync(Sessions.CreateAuthSessionInput);
+ const Pairing = await import("../apps/server/src/auth/PairingGrantStore.ts");
+@@ -86,6 +87,7 @@ const graph = Layer.mergeAll(
+   Runtime.layerEventSink,
+   Selected.projections,
+   Selected.projects,
++  Selected.taskFolders,
+   Selected.search,
+   Selected.authSessions,
+   Selected.authPairing,
+@@ -115,6 +117,8 @@ try {
+     Effect.gen(function* () {
+       const config = Context.get(context, Config.ServerConfig);
+       NodeAssert.equal(config.dbPath, NodePath.join(fixture.root, "userdata", "statev2.omdb"));
++      const folders = Context.get(context, TaskFolders.TaskFolderStore);
++      NodeAssert.equal(yield* folders.findContaining(fixture.root), null);
+       const sink = Context.get(context, Sink.EventSinkV2);
+       yield* sink.commitProjectCommand({
+         commandId: "production:project",
+@@ -255,7 +259,7 @@ try {
+     }),
+   );
+   checks.push(
+-    "production-selected event sink, complete projections, search and authentication share native persistence without SqlClient",
++    "production-selected event sink, projections, search, task folders and authentication share native persistence without SqlClient",
+   );
+   NodeAssert.equal(
+     inspectNativeReplay({
+@@ -344,6 +348,9 @@ try {
+       "apps/server/src/server.ts",
+       "apps/server/src/config.ts",
+       "apps/server/src/persistence/Omdb.ts",
++      "apps/server/src/persistence/RedbClient.ts",
++      "apps/server/src/workspace/TaskFolderStore.ts",
++      "apps/server/src/workspace/redb_task_folders.rs",
+       "apps/server/src/persistence/redb_schema_upgrade.rs",
+       "apps/server/src/persistence/redb_import.rs",
+       "apps/server/src/persistence/migrateSqliteToOmdb.ts",

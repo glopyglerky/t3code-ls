@@ -1,0 +1,78 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index ff32b75f9e5c3731fc5497503de6552d5a486351..28a0a77fa0f7332c99c59d5b31a5c3d273adfada 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -905,8 +905,8 @@ async fn positions(
+     }
+ }
+ 
+-fn intersect(left: &Positions, right: &Positions, shift: u64) -> Positions {
+-    let mut result = Vec::new();
++fn intersect(left: &Positions, right: &Positions, shift: u64, result: &mut Positions) {
++    result.clear();
+     let (mut a, mut b) = (0, 0);
+     while a < left.len() && b < right.len() {
+         if right[b][1] < shift {
+@@ -924,7 +924,6 @@ fn intersect(left: &Positions, right: &Positions, shift: u64) -> Positions {
+             b += 1;
+         }
+     }
+-    result
+ }
+ 
+ async fn matching_documents(
+@@ -942,6 +941,8 @@ async fn matching_documents(
+     let formats = PostingFormats::load(tx, catalog).await?;
+     let mut maximum = i64::MAX;
+     let mut result = Vec::new();
++    let mut starts = Positions::new();
++    let mut overlap = Positions::new();
+     loop {
+         let mut aligned = true;
+         for term in &terms {
+@@ -964,9 +965,16 @@ async fn matching_documents(
+             );
+         }
+         let matches = phrases.iter().all(|phrase| {
+-            let mut starts = indexed[phrase[0].as_str()].clone();
++            starts.clear();
++            starts.extend_from_slice(&indexed[phrase[0].as_str()]);
+             for (offset, term) in phrase.iter().enumerate().skip(1) {
+-                starts = intersect(&starts, &indexed[term.as_str()], offset as u64);
++                intersect(
++                    &starts,
++                    &indexed[term.as_str()],
++                    offset as u64,
++                    &mut overlap,
++                );
++                std::mem::swap(&mut starts, &mut overlap);
+                 if starts.is_empty() {
+                     break;
+                 }
+@@ -1583,15 +1591,18 @@ mod tests {
+             add_position(&mut ranges, offset).unwrap();
+         }
+         assert_eq!(ranges, vec![[0, 39999]]);
+-        assert_eq!(intersect(&ranges, &ranges, 1), vec![[0, 39998]]);
+-        assert_eq!(
+-            intersect(
+-                &vec![[0, 10], [20, 30]],
+-                &vec![[3, 6], [21, 21], [25, 26]],
+-                2
+-            ),
+-            vec![[1, 4], [23, 24]]
++        let mut overlap = Positions::new();
++        intersect(&ranges, &ranges, 1, &mut overlap);
++        assert_eq!(overlap, vec![[0, 39998]]);
++        intersect(
++            &vec![[0, 10], [20, 30]],
++            &vec![[3, 6], [21, 21], [25, 26]],
++            2,
++            &mut overlap,
+         );
++        assert_eq!(overlap, vec![[1, 4], [23, 24]]);
++        intersect(&ranges, &vec![[0, 0]], 1, &mut overlap);
++        assert!(overlap.is_empty());
+         assert!(validate_positions(&vec![[0, 2], [3, 4]]).is_err());
+         assert!(validate_positions(&vec![[4, 3]]).is_err());
+     }

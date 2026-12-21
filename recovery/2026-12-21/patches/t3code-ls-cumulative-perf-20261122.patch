@@ -1,0 +1,792 @@
+diff --git a/apps/server/src/persistence/redb_import.rs b/apps/server/src/persistence/redb_import.rs
+index 21984f49e09e9b07c8b008739cfd030c2f128dee..47ea20738dabb904a1712aba97027af092ea2ce5 100644
+--- a/apps/server/src/persistence/redb_import.rs
++++ b/apps/server/src/persistence/redb_import.rs
+@@ -347,7 +347,7 @@ impl Store {
+                         let ordered_rowid = !((rowid as u64) ^ (1 << 63));
+                         let posting = encode(&json!({"term":term,"rowid":rowid.to_string(),"offset":offset}))?;
+                         let original = metadata_key(&generation, &format!("search-posting/{term_key}/{ordered_rowid:016x}/{offset:016x}"));
+-                        if survivor {
++                        let (posting_key, membership_index) = if survivor {
+                             if !survivor_source_flushed {
+                                 // Original postings precede every survivor in the
+                                 // validated stream. Prove each survivor is actual
+@@ -358,27 +358,20 @@ impl Store {
+                             if self.db.read(&original).await?.as_deref() != Some(posting.as_slice()) {
+                                 return Err(invalid("search survivor is not an exact original posting"));
+                             }
+-                            stage.push(
+-                                self,
++                            (
+                                 metadata_key(&generation, &format!("search-survivor-posting/{term_key}/{ordered_rowid:016x}/{offset:016x}")),
+-                                posting.clone(),
+-                            ).await?;
+-                            stage.push(
+-                                self,
+-                                metadata_key(&generation, &format!("search-survivor-document/{ordered_rowid:016x}/{term_key}/{offset:016x}")),
+-                                posting,
+-                            ).await?;
+-                            continue;
+-                        }
+-                        stage.push(
+-                            self,
+-                            original,
+-                            posting.clone(),
+-                        ).await?;
++                                "search-survivor-document",
++                            )
++                        } else {
++                            (original, "search-document")
++                        };
++                        stage.push(self, posting_key, posting).await?;
++                        // Readers use this prefix only to test membership. The
++                        // term index still preserves every validated position.
+                         stage.push(
+                             self,
+-                            metadata_key(&generation, &format!("search-document/{ordered_rowid:016x}/{term_key}/{offset:016x}")),
+-                            posting,
++                            metadata_key(&generation, &format!("{membership_index}/{ordered_rowid:016x}/present")),
++                            b"true".to_vec(),
+                         ).await?;
+                     }
+                     "search_current_document" => {
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index a559a2c4134d9dee8b24d46141e511f0739308c1..0b70c8b2d8801eb5fc39f41274df0ca8c06c583f 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -1026,10 +1026,48 @@ async fn pending_items(
+     Ok(json!(result))
+ }
+ 
++async fn collect_shell_rows(session: &mut Session, threads: Vec<Meta>) -> Result<Vec<Value>> {
++    let mut result = Vec::with_capacity(threads.len());
++    for thread in threads {
++        result.push(shell_thread(session, &thread).await?);
++    }
++    Ok(result)
++}
++
++async fn read_shell_rows(session: &mut Session, mut threads: Vec<Meta>) -> Result<Vec<Value>> {
++    if threads.len() >= 64
++        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1)
++        && let Some(mut shared) = session.share_read_snapshot()
++    {
++        let tail = threads.split_off(threads.len() / 2);
++        let runtime = tokio::runtime::Handle::current();
++        let worker = tokio::task::spawn_blocking(move || {
++            crate::run_on_database_thread(move || {
++                runtime.block_on(collect_shell_rows(&mut shared, tail))
++            })
++        });
++        let head = collect_shell_rows(session, threads).await;
++        // Keep the same output order and error precedence as the serial read.
++        // Always join the worker before returning the owning session.
++        let tail = worker.await;
++        let mut head = head?;
++        let tail = tail
++            .map_err(|_| Error::Database("shell read worker failed".into()))?
++            .map_err(|_| Error::Database("shell read worker could not start".into()))??;
++        head.extend(tail);
++        return Ok(head);
++    }
++    collect_shell_rows(session, threads).await
++}
++
+ async fn query(session: &mut Session, input: ProjectionShellQuery) -> Result<Value> {
+     read_index::ensure_ready(session).await?;
+     match input {
+-        ProjectionShellQuery::Threads{thread_id,options}=>{let mut result=Vec::new();for thread in shell_threads(session,thread_id.as_deref(),&options.unwrap_or_default()).await?{result.push(shell_thread(session,&thread).await?);}Ok(json!(result))}
++        ProjectionShellQuery::Threads { thread_id, options } => {
++            let threads =
++                shell_threads(session, thread_id.as_deref(), &options.unwrap_or_default()).await?;
++            Ok(json!(read_shell_rows(session, threads).await?))
++        }
+         ProjectionShellQuery::Runs{thread_ids}=>{let mut result=Vec::new();for run in selected(session,RUNS,thread_ids.as_deref()).await?{result.push(json!({"thread_id":run.col("thread_id"),"run_id":run.col("run_id"),"ordinal":run.number("ordinal")?,"rolled_back_at":if run.col("status")==Some("rolled_back"){opt_col(Some(&run),"completed_at")}else{Value::Null}}));}Ok(json!(result))}
+         ProjectionShellQuery::RunItemCounts{thread_ids}=>item_counts(session,&thread_ids,true).await,
+         ProjectionShellQuery::ItemCounts{thread_ids}=>item_counts(session,&thread_ids,false).await,
+@@ -1230,6 +1268,29 @@ mod tests {
+             .unwrap())
+     }
+ 
++    #[tokio::test]
++    async fn immutable_shell_shards_match_writer_order_and_payloads() {
++        let rows = (0..70)
++            .rev()
++            .map(|index| {
++                let id = format!("thread-{index:02}");
++                row(&id, &payload(&id, "{}", "/fixture"), None)
++            })
++            .collect();
++        let (_fixture, store, mut app) = fixture(rows).await;
++        let select = || ProjectionShellQuery::Threads {
++            thread_id: None,
++            options: None,
++        };
++        app.begin("writer").await.unwrap();
++        let serial = app.projections_shell("writer", select()).await.unwrap();
++        app.rollback("writer").await.unwrap();
++        let immutable = read(&mut app, json!({"kind":"threads"})).await.unwrap();
++        assert_eq!(immutable, serial);
++        assert_eq!(ids(immutable).len(), 70);
++        store.shutdown().await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn indexed_shell_filters_skip_unrelated_bad_rows_and_follow_sql_json_identity() {
+         let mut rows = Vec::new();
+diff --git a/apps/server/src/persistence/redb_projection_window.rs b/apps/server/src/persistence/redb_projection_window.rs
+index d77c3aa0fc6914f687e27479032f32fe4bef192a..778cbdad8dab841e7d2cadb44e17dbcea233464e 100644
+--- a/apps/server/src/persistence/redb_projection_window.rs
++++ b/apps/server/src/persistence/redb_projection_window.rs
+@@ -1,7 +1,7 @@
+ //! Native window selection. Only compact indexed metadata participates in the
+ //! selection and sort; full rows are loaded after the retained cohort is known.
+ 
+-use super::super::read_index::window::{equal_metadata, read_metadata};
++use super::super::read_index::window::{HistoryItems, equal_metadata, read_metadata};
+ use super::*;
+ 
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+@@ -146,7 +146,9 @@ async fn retained(
+     thread: &str,
+     window: &ProjectionRecordWindow,
+ ) -> Result<Retained> {
+-    let items = metadata(session, ITEMS, "thread_id", thread).await?;
++    let items = HistoryItems::load(session, thread).await?;
++    let reuse_nodes = session.read_snapshot_validation.is_some();
++    let mut nodes = BTreeMap::<String, Option<IndexedRow>>::new();
+     let thread_row = read_metadata(session, THREADS, thread)
+         .await?
+         .ok_or(Error::IncompatibleStore)?;
+@@ -158,7 +160,7 @@ async fn retained(
+     for run in &own_runs {
+         runs.insert(id(run, RUNS)?, cloned(run));
+     }
+-    for item in &items {
++    for item in &items.rows {
+         if let Some(run) = null_string(item, "run_id")? {
+             if !runs.contains_key(&run) {
+                 if let Some(found) = read_metadata(session, RUNS, &run).await? {
+@@ -172,11 +174,12 @@ async fn retained(
+                 );
+             }
+             if !run_items.contains_key(&run) {
+-                run_items.insert(run.clone(), metadata(session, ITEMS, "run_id", &run).await?);
++                run_items.insert(run.clone(), items.for_run(session, &run).await?);
+             }
+         }
+     }
+     let anchor = items
++        .rows
+         .iter()
+         .find(|item| string(item, "turn_item_id").ok().as_ref() == window.anchor_item_id.as_ref());
+     let anchor_ordinal = anchor
+@@ -195,7 +198,7 @@ async fn retained(
+         _ => None,
+     };
+     let mut eligible = Vec::new();
+-    for row in &items {
++    for row in &items.rows {
+         if number(row, "ordinal")? > anchor_ordinal {
+             continue;
+         }
+@@ -267,12 +270,23 @@ async fn retained(
+         let mut matched_attempt = None;
+         if window.defer_work == Some(true) {
+             let node_id = null_string(row, "node_id")?;
++            let uncached;
+             let node = match node_id.as_deref() {
+-                Some(id) => read_metadata(session, NODES, id).await?,
++                Some(id) if reuse_nodes => {
++                    if !nodes.contains_key(id) {
++                        nodes.insert(id.to_owned(), read_metadata(session, NODES, id).await?);
++                    } else {
++                        super::super::read_index::ensure_ready(session).await?;
++                    }
++                    nodes.get(id).and_then(Option::as_ref)
++                }
++                Some(id) => {
++                    uncached = read_metadata(session, NODES, id).await?;
++                    uncached.as_ref()
++                }
+                 None => None,
+             };
+             let root = node
+-                .as_ref()
+                 .map(|node| string(node, "root_node_id"))
+                 .transpose()?
+                 .or(node_id);
+@@ -386,7 +400,7 @@ async fn retained(
+     };
+     let latest_user = users.iter().max().copied();
+     let mut blocked = BTreeSet::new();
+-    for item in &items {
++    for item in &items.rows {
+         let kind = string(item, "type")?;
+         if ["run_interrupt_request", "run_interrupt_result"].contains(&kind.as_str())
+             || (kind == "error"
+@@ -472,6 +486,7 @@ async fn retained(
+             .max()
+             .unwrap();
+         let tail = items
++            .rows
+             .iter()
+             .filter(|row| number(row, "ordinal").ok() == Some(last))
+             .map(|row| id(row, ITEMS))
+@@ -537,7 +552,7 @@ async fn retained(
+         }
+     }
+     if window.anchor_item_id.is_none() && window.required_run_id.is_none() {
+-        let mut all = sort_rows(ProjectionRecordField::TurnItems, items)?;
++        let mut all = sort_rows(ProjectionRecordField::TurnItems, items.rows)?;
+         if let Some(latest) = all.pop() {
+             if retained_ids.insert(id(&latest, ITEMS)?) {
+                 selected.push(latest);
+diff --git a/apps/server/src/persistence/redb_projection_window_index.rs b/apps/server/src/persistence/redb_projection_window_index.rs
+index 44477de4a7d599576c94eb86fb7bf6e645fd474e..f1091f1938a368e610e67d8c32bca64d29486904 100644
+--- a/apps/server/src/persistence/redb_projection_window_index.rs
++++ b/apps/server/src/persistence/redb_projection_window_index.rs
+@@ -1,6 +1,8 @@
+ //! Compact projection metadata: select a bounded history window before loading
+ //! message bodies, plan markdown, and potentially megabytes of tool output.
+ 
++use std::collections::BTreeMap;
++
+ use super::*;
+ 
+ #[derive(Deserialize, Serialize, PartialEq)]
+@@ -466,6 +468,52 @@ pub(crate) async fn equal_metadata(
+     name: &str,
+     column: &str,
+     value: &Value,
++) -> Result<Vec<IndexedRow>> {
++    equal_metadata_inner(session, name, column, value, None, None).await
++}
++
++// Owned by retained(), never by a transaction. Keep envelope identities rather
++// than reconstructing them from potentially malformed business columns.
++pub(crate) struct HistoryItems {
++    pub(crate) rows: Vec<IndexedRow>,
++    identities: BTreeMap<String, (Vec<Value>, usize)>,
++}
++
++impl HistoryItems {
++    pub(crate) async fn load(session: &mut Session, thread: &str) -> Result<Self> {
++        let mut identities = BTreeMap::new();
++        let capture = session.read_snapshot_validation.is_some();
++        let rows = equal_metadata_inner(
++            session,
++            ITEMS,
++            "thread_id",
++            &text_cell(thread),
++            None,
++            capture.then_some(&mut identities),
++        )
++        .await?;
++        Ok(Self { rows, identities })
++    }
++
++    pub(crate) async fn for_run(
++        &self,
++        session: &mut Session,
++        run: &str,
++    ) -> Result<Vec<IndexedRow>> {
++        // Writers always use the original reads, even if passed a reader's
++        // cohort accidentally. The production caller never changes sessions.
++        let reuse = session.read_snapshot_validation.is_some().then_some(self);
++        equal_metadata_inner(session, ITEMS, "run_id", &text_cell(run), reuse, None).await
++    }
++}
++
++async fn equal_metadata_inner(
++    session: &mut Session,
++    name: &str,
++    column: &str,
++    value: &Value,
++    reuse: Option<&HistoryItems>,
++    mut capture: Option<&mut BTreeMap<String, (Vec<Value>, usize)>>,
+ ) -> Result<Vec<IndexedRow>> {
+     ensure_ready(session).await?;
+     if !SPECS.iter().any(|spec| spec.name == name)
+@@ -491,6 +539,34 @@ pub(crate) async fn equal_metadata(
+             {
+                 return Err(Error::IncompatibleStore);
+             }
++            // Scan and validate every alternate relationship witness before
++            // consulting the already validated immutable thread cohort.
++            let identity = if name == ITEMS && (reuse.is_some() || capture.is_some()) {
++                match witness.primary.as_slice() {
++                    [cell] if cell.get("type").and_then(Value::as_str) == Some("text") => {
++                        cell.get("value").and_then(Value::as_str)
++                    }
++                    _ => None,
++                }
++            } else {
++                None
++            };
++            let cached = reuse.and_then(|items| {
++                let (primary, offset) = items.identities.get(identity?)?;
++                (primary == &witness.primary).then(|| &items.rows[*offset])
++            });
++            if let Some(row) = cached {
++                if row.order != witness.order {
++                    return Err(Error::IncompatibleStore);
++                }
++                result.push(IndexedRow {
++                    row: row.row.clone(),
++                    order: row.order,
++                });
++                cursor = index;
++                cursor.push(0);
++                continue;
++            }
+             let bytes = session
+                 .transaction
+                 .get(&key(&session.catalog, name, &witness.primary))
+@@ -503,6 +579,9 @@ pub(crate) async fn equal_metadata(
+             {
+                 return Err(Error::IncompatibleStore);
+             }
++            if let (Some(identities), Some(identity)) = (&mut capture, identity) {
++                identities.insert(identity.to_owned(), (metadata.primary, result.len()));
++            }
+             result.push(IndexedRow {
+                 row: metadata.row,
+                 order: metadata.order,
+@@ -544,6 +623,229 @@ pub(crate) async fn read_metadata(
+ #[cfg(test)]
+ mod compact_tests {
+     use super::*;
++    use crate::application::ApplicationTransactionMode;
++    use crate::test_support::TestFixture;
++
++    async fn history_fixture() -> (
++        TestFixture,
++        Store,
++        ApplicationTransactions,
++        ApplicationCatalog,
++        IndexRow,
++    ) {
++        let fixture = TestFixture::start().await;
++        let store = fixture.initialize().await;
++        store.bootstrap_application().await.unwrap();
++        while !store
++            .prepare_application_projection_reads()
++            .await
++            .unwrap()
++            .prepared
++        {}
++        let catalog =
++            decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
++        let mut tx = store.db.begin().await.unwrap();
++        let mut row = spec(ITEMS)
++            .columns
++            .iter()
++            .map(|(name, kind)| {
++                (
++                    (*name).to_owned(),
++                    match kind {
++                        T => text_cell("fixture"),
++                        I => int_cell(1),
++                        NT | NI => nullable_cell(None),
++                    },
++                )
++            })
++            .collect::<Map<String, Value>>();
++        for (column, value) in [
++            ("turn_item_id", "history-item"),
++            ("thread_id", "history-thread"),
++            ("run_id", "history-run"),
++            ("type", "user_message"),
++            ("payload_json", "{}"),
++        ] {
++            row.insert(column.into(), text_cell(value));
++        }
++        let order = RowOrder {
++            epoch: 1,
++            ordinal: 1,
++        };
++        insert_entries(&mut tx, &catalog, ITEMS, &row, order)
++            .await
++            .unwrap();
++        tx.commit().await.unwrap();
++        let witness = entries(ITEMS, &row, order)
++            .unwrap()
++            .into_iter()
++            .find(|w| w.column == "run_id")
++            .unwrap();
++        let app = ApplicationTransactions::new(store.clone());
++        (fixture, store, app, catalog, witness)
++    }
++
++    #[tokio::test]
++    async fn history_reuse_checks_every_alternate_run_witness_and_missing_metadata() {
++        for corruption in [
++            "key",
++            "table",
++            "column",
++            "value",
++            "primary",
++            "order",
++            "missing-foreign",
++            "foreign",
++        ] {
++            let (_fixture, store, mut app, catalog, witness) = history_fixture().await;
++            let mut changed = witness.clone();
++            let original_key = index_key(&catalog, &witness);
++            let mut changed_key = original_key.clone();
++            match corruption {
++                "key" => changed_key.push(b'x'),
++                "table" => changed.table = NODES.into(),
++                "column" => changed.column = "thread_id".into(),
++                "value" => changed.value = text_cell("another-run"),
++                "primary" => changed.primary = vec![int_cell(1)],
++                "order" => changed.order.ordinal += 1,
++                "missing-foreign" | "foreign" => {
++                    changed.primary = vec![text_cell("foreign-item")];
++                    changed_key = index_key(&catalog, &changed);
++                }
++                _ => unreachable!(),
++            }
++            let mut tx = store.db.begin().await.unwrap();
++            if corruption == "foreign" {
++                let original = tx
++                    .get(&key(&catalog, ITEMS, &witness.primary))
++                    .await
++                    .unwrap()
++                    .unwrap();
++                let mut foreign: Metadata = decode(&original).unwrap();
++                foreign.primary = changed.primary.clone();
++                foreign
++                    .row
++                    .insert("turn_item_id".into(), text_cell("foreign-item"));
++                foreign
++                    .row
++                    .insert("thread_id".into(), text_cell("foreign-thread"));
++                tx.put(
++                    key(&catalog, ITEMS, &foreign.primary),
++                    encode(&foreign).unwrap(),
++                )
++                .await
++                .unwrap();
++            }
++            tx.delete(original_key).await.unwrap();
++            tx.put(changed_key, encode(&changed).unwrap())
++                .await
++                .unwrap();
++            tx.commit().await.unwrap();
++
++            app.begin_mode("reader", ApplicationTransactionMode::Read, None)
++                .await
++                .unwrap();
++            let mut session = app.take("reader").unwrap();
++            let items = HistoryItems::load(&mut session, "history-thread")
++                .await
++                .unwrap();
++            assert_eq!(items.rows.len(), 1);
++            let original =
++                equal_metadata(&mut session, ITEMS, "run_id", &text_cell("history-run")).await;
++            let reused = items.for_run(&mut session, "history-run").await;
++            if corruption == "foreign" {
++                let original = original.unwrap();
++                let reused = reused.unwrap();
++                assert_eq!(original.len(), 1);
++                assert_eq!(original[0].row, reused[0].row);
++                assert_eq!(original[0].order, reused[0].order);
++                assert_eq!(text(&reused[0].row, "thread_id").unwrap(), "foreign-thread");
++            } else {
++                assert!(
++                    matches!(original, Err(Error::IncompatibleStore)),
++                    "{corruption}"
++                );
++                assert!(
++                    matches!(reused, Err(Error::IncompatibleStore)),
++                    "{corruption}"
++                );
++            }
++            session.transaction.rollback().await.unwrap();
++        }
++    }
++
++    #[tokio::test]
++    async fn history_reuse_stays_in_old_snapshot_and_writers_read_fresh_after_restore() {
++        let (_fixture, store, mut app, catalog, witness) = history_fixture().await;
++        let metadata_key = key(&catalog, ITEMS, &witness.primary);
++        app.begin_mode("old", ApplicationTransactionMode::Read, None)
++            .await
++            .unwrap();
++        let mut old = app.take("old").unwrap();
++        let items = HistoryItems::load(&mut old, "history-thread")
++            .await
++            .unwrap();
++        let mut tx = store.db.begin().await.unwrap();
++        let bytes = tx.get(&metadata_key).await.unwrap().unwrap();
++        let mut corrupt: Metadata = decode(&bytes).unwrap();
++        corrupt.order.ordinal += 1;
++        tx.put(metadata_key.clone(), encode(&corrupt).unwrap())
++            .await
++            .unwrap();
++        tx.commit().await.unwrap();
++        let before = equal_metadata(&mut old, ITEMS, "run_id", &text_cell("history-run"))
++            .await
++            .unwrap();
++        let reused = items.for_run(&mut old, "history-run").await.unwrap();
++        assert_eq!(before[0].row, reused[0].row);
++        assert_eq!(before[0].order, reused[0].order);
++        drop(items);
++        old.transaction.rollback().await.unwrap();
++        app.begin_mode("new", ApplicationTransactionMode::Read, None)
++            .await
++            .unwrap();
++        let mut new = app.take("new").unwrap();
++        assert!(matches!(
++            HistoryItems::load(&mut new, "history-thread").await,
++            Err(Error::IncompatibleStore)
++        ));
++        new.transaction.rollback().await.unwrap();
++
++        // A writer has no reusable identity lookup. Each operation is fresh,
++        // including after restoring an overlay to its root/savepoint state.
++        app.begin("writer").await.unwrap();
++        app.savepoint("writer", "nested").await.unwrap();
++        let mut writer = app.take("writer").unwrap();
++        writer
++            .transaction
++            .put(metadata_key.clone(), bytes.clone())
++            .await
++            .unwrap();
++        let fresh = HistoryItems::load(&mut writer, "history-thread")
++            .await
++            .unwrap();
++        assert!(fresh.identities.is_empty());
++        assert_eq!(
++            fresh
++                .for_run(&mut writer, "history-run")
++                .await
++                .unwrap()
++                .len(),
++            1
++        );
++        drop(fresh);
++        app.finish("writer", writer, Ok(())).await.unwrap();
++        app.rollback_to("writer", "nested").await.unwrap();
++        app.release("writer", "nested").await.unwrap();
++        let mut writer = app.take("writer").unwrap();
++        assert!(matches!(
++            HistoryItems::load(&mut writer, "history-thread").await,
++            Err(Error::IncompatibleStore)
++        ));
++        writer.transaction.rollback().await.unwrap();
++        // Root rollback must not publish the temporary repair.
++        assert_ne!(store.db.read(&metadata_key).await.unwrap().unwrap(), bytes);
++    }
+ 
+     #[test]
+     fn shell_metadata_drops_bodies_and_keeps_idle_compaction_flags() {
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index 9e1573a84560edc3d6e86867f21fa4f250b16242..bf02196fccd210a17f926e5ca8725d9cfdfcb4b1 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -783,20 +783,61 @@ async fn bucket_next_document(
+     }
+ }
+ 
+-async fn next_document(
+-    tx: &mut Transaction,
+-    catalog: &ApplicationCatalog,
+-    term: &str,
+-    maximum: i64,
+-) -> Result<Option<i64>> {
+-    Ok([
+-        legacy_next_document(tx, catalog, term, maximum).await?,
+-        direct_next_document(tx, catalog, term, maximum).await?,
+-        bucket_next_document(tx, catalog, term, maximum).await?,
+-    ]
+-    .into_iter()
+-    .flatten()
+-    .max())
++#[derive(Default)]
++struct PostingCursor {
++    searched: Option<(i64, Option<i64>)>,
++}
++
++impl PostingCursor {
++    async fn seek(
++        &mut self,
++        maximum: i64,
++        fetch: impl std::future::Future<Output = Result<Option<i64>>>,
++    ) -> Result<Option<i64>> {
++        // The previous seek validated the gap above its first hit. Within the
++        // same snapshot, seeking inside that gap must give the same result.
++        if let Some((upper_bound, hit)) = self.searched
++            && maximum <= upper_bound
++            && hit.is_none_or(|rowid| rowid <= maximum)
++        {
++            return Ok(hit);
++        }
++        let hit = fetch.await?;
++        self.searched = Some((maximum, hit));
++        Ok(hit)
++    }
++}
++
++#[derive(Default)]
++struct PostingStreams {
++    legacy: PostingCursor,
++    direct: PostingCursor,
++    bucket: PostingCursor,
++}
++
++impl PostingStreams {
++    async fn next_document(
++        &mut self,
++        tx: &mut Transaction,
++        catalog: &ApplicationCatalog,
++        term: &str,
++        maximum: i64,
++    ) -> Result<Option<i64>> {
++        Ok([
++            self.legacy
++                .seek(maximum, legacy_next_document(tx, catalog, term, maximum))
++                .await?,
++            self.direct
++                .seek(maximum, direct_next_document(tx, catalog, term, maximum))
++                .await?,
++            self.bucket
++                .seek(maximum, bucket_next_document(tx, catalog, term, maximum))
++                .await?,
++        ]
++        .into_iter()
++        .flatten()
++        .max())
++    }
+ }
+ 
+ async fn positions(
+@@ -902,12 +943,16 @@ async fn matching_documents(
+     if terms.is_empty() {
+         return Ok(Vec::new());
+     }
++    let mut streams = terms
++        .iter()
++        .map(|term| (*term, PostingStreams::default()))
++        .collect::<Vec<_>>();
+     let mut maximum = i64::MAX;
+     let mut result = Vec::new();
+     loop {
+         let mut aligned = true;
+-        for term in &terms {
+-            let Some(found) = next_document(tx, catalog, term, maximum).await? else {
++        for (term, streams) in &mut streams {
++            let Some(found) = streams.next_document(tx, catalog, term, maximum).await? else {
+                 return Ok(result);
+             };
+             if found != maximum {
+@@ -1496,6 +1541,46 @@ impl ApplicationTransactions {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[tokio::test]
++    async fn posting_cursor_reuses_only_ranges_already_searched() {
++        let mut cursor = PostingCursor::default();
++        assert_eq!(
++            cursor.seek(80, async { Ok(Some(30)) }).await.unwrap(),
++            Some(30)
++        );
++        for bound in [80, 60, 30] {
++            assert_eq!(
++                cursor
++                    .seek(bound, async { panic!("range is cached") })
++                    .await
++                    .unwrap(),
++                Some(30)
++            );
++        }
++        assert!(matches!(
++            cursor
++                .seek(29, async { Err(Error::IncompatibleStore) })
++                .await,
++            Err(Error::IncompatibleStore)
++        ));
++        assert_eq!(
++            cursor.seek(29, async { Ok(Some(-2)) }).await.unwrap(),
++            Some(-2)
++        );
++        assert_eq!(cursor.seek(-3, async { Ok(None) }).await.unwrap(), None);
++        assert_eq!(
++            cursor
++                .seek(i64::MIN, async { panic!("range is exhausted") })
++                .await
++                .unwrap(),
++            None
++        );
++        assert_eq!(
++            cursor.seek(80, async { Ok(Some(30)) }).await.unwrap(),
++            Some(30)
++        );
++    }
+     #[test]
+     fn sqlite_glob_keeps_case_classes_literal_wildcards_and_nul_boundaries() {
+         for (pattern, text, expected) in [
+diff --git a/apps/server/src/persistence/redb_transactions.rs b/apps/server/src/persistence/redb_transactions.rs
+index bc3bb1c89b43ed41128e4be7029b15343a6d2459..aecde15f89ead7759528725b1414c10d77b8fa55 100644
+--- a/apps/server/src/persistence/redb_transactions.rs
++++ b/apps/server/src/persistence/redb_transactions.rs
+@@ -259,7 +259,7 @@ struct Savepoint {
+ 
+ /// Successful checks belong to one immutable read snapshot. Writers keep
+ /// validating their staged overlay, including changes restored by savepoints.
+-#[derive(Default)]
++#[derive(Clone, Copy, Default)]
+ pub(crate) struct ReadSnapshotValidation {
+     pub(crate) projection_indexes: bool,
+     pub(crate) projection_reads: bool,
+@@ -274,6 +274,20 @@ pub(crate) struct Session {
+     savepoint_bytes: usize,
+ }
+ 
++impl Session {
++    pub(crate) fn share_read_snapshot(&self) -> Option<Self> {
++        let validation = self.read_snapshot_validation?;
++        Some(Self {
++            transaction: self.transaction.share_read_snapshot()?,
++            catalog: self.catalog.clone(),
++            read_snapshot_validation: Some(validation),
++            touched: self.touched,
++            savepoints: Vec::new(),
++            savepoint_bytes: 0,
++        })
++    }
++}
++
+ /// A helper owns these sessions. Dropping the helper drops every uncommitted write.
+ /// A failed nested scope can roll back to its savepoint. Fatal failures discard the
+ /// whole session; commit never retries an uncertain write.
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..ee56d45f6a70c45cf0f33970c57d25992fc54596 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -960,6 +960,22 @@ impl Transaction {
+         self.ranges.clone_from(&checkpoint.ranges);
+     }
+ 
++    pub(crate) fn share_read_snapshot(&self) -> Option<Self> {
++        self.read_only.then(|| Self {
++            backend: self.backend.clone(),
++            snapshot: Arc::clone(&self.snapshot),
++            reads: BTreeMap::new(),
++            mutation_reads: BTreeMap::new(),
++            writes: BTreeMap::new(),
++            staged_bytes: 0,
++            observed_bytes: 0,
++            observed_records: 0,
++            ranges: Vec::new(),
++            reserved: None,
++            read_only: true,
++        })
++    }
++
+     pub(crate) fn require_write(&self) -> Result<()> {
+         self.ensure_active()?;
+         if self.read_only {

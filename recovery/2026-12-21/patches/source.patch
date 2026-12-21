@@ -1,0 +1,235 @@
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.test.ts b/apps/server/src/mcp/OrchestratorMcpService.test.ts
+index ccd41144a5ea8995673e07d587146e0f25aac263..551a84109cfa2d09da062e600fc8d4099f794c3f 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.test.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.test.ts
+@@ -106,6 +106,7 @@ describe("OrchestratorMcpService", () => {
+             threadId: parentThreadId,
+             origin: "app_owned",
+             childThreadId,
++            title: "Merge",
+             driver: "codex",
+             model: "gpt-5.6-terra",
+             result: "terminal result",
+@@ -252,6 +253,13 @@ describe("OrchestratorMcpService", () => {
+         const commandIds = yield* Ref.get(acknowledgementCommandIds);
+         assert.equal(commandIds.length, 2);
+         assert.notEqual(commandIds[0], commandIds[1]);
++
++        const missing = yield* service
++          .taskStatus(scope, NodeId.make("node:mcp-ack-missing"))
++          .pipe(Effect.flip);
++        assert.equal(missing.code, "task_not_found");
++        assert.include(missing.message, "No delegated task with id node:mcp-ack-missing");
++        assert.include(missing.message, `${taskId} (Merge)`);
+       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+     }),
+   );
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index 4062c509812c47cba460a9dfb5822bc72a114926..f9ad32a6e1d3e1834f5f5bde2fd517331fd36bb9 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -154,6 +154,7 @@ const TASK_WAKE_EVENTS = [
+   { thread: "child", eventType: "runtime-request.updated" },
+ ] as const;
+ const SECRET_REQUEST_POLL_INTERVAL_MS = 500;
++const MAX_LISTED_TASKS = 10;
+ const DEFAULT_THREAD_LIST_LIMIT = 10;
+ const DEFAULT_THREAD_READ_LIMIT = 10;
+ const DEFAULT_THREAD_RUN_LIMIT = 10;
+@@ -1805,6 +1806,33 @@ const make = Effect.gen(function* () {
+   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
+     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
+ 
++  const taskNotFound = Effect.fn("OrchestratorMcpService.taskNotFound")(function* (
++    scope: McpThreadInvocationScope,
++    taskId: NodeId,
++  ): Effect.fn.Return<never, OrchestratorMcpFailure> {
++    const { subagents } = yield* loadThreadRecords(scope.thread.threadId, ["subagents"], {
++      omitSettledSubagents: true,
++    });
++    const open = subagents.filter(
++      (task) =>
++        task.origin === "app_owned" &&
++        (task.childThreadId !== null || task.remoteChild !== undefined),
++    );
++    const listed = open
++      .slice(0, MAX_LISTED_TASKS)
++      .map((task) => (task.title ? `${task.id} (${task.title})` : task.id))
++      .join(", ");
++    const more =
++      open.length > MAX_LISTED_TASKS ? `, and ${open.length - MAX_LISTED_TASKS} more` : "";
++    return yield* failure(
++      "task_not_found",
++      `No delegated task with id ${taskId} exists on thread ${scope.thread.threadId}. ` +
++        (open.length === 0
++          ? "This thread has no open delegated tasks."
++          : `Open delegated tasks on this thread: ${listed}${more}.`),
++    );
++  });
++
+   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
+     scope: McpThreadInvocationScope,
+     taskId: NodeId,
+@@ -1820,10 +1848,7 @@ const make = Effect.gen(function* () {
+         candidate.threadId === scope.thread.threadId,
+     );
+     if (task === undefined || (task.childThreadId === null && task.remoteChild === undefined)) {
+-      return yield* failure(
+-        "task_not_found",
+-        `Delegated task ${taskId} does not belong to thread ${scope.thread.threadId}.`,
+-      );
++      return yield* taskNotFound(scope, taskId);
+     }
+     if (task.childThreadId === null) {
+       return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
+@@ -3006,10 +3031,7 @@ const make = Effect.gen(function* () {
+             task.remoteChild !== undefined,
+         );
+         if (remoteTask === undefined) {
+-          return yield* failure(
+-            "task_not_found",
+-            `Delegated task ${input.taskId} does not belong to thread ${scope.thread.threadId}.`,
+-          );
++          return yield* taskNotFound(scope, input.taskId);
+         }
+         return yield* remoteDelegation.cancel(scope, remoteTask, input);
+       }
+diff --git a/port-map.json b/port-map.json
+index 988eb2a4599bc43fcdc3941960a9367ae048e1c8..05b0c6b4b44b19c5f346d4c76810a61ed8f69429 100644
+--- a/port-map.json
++++ b/port-map.json
+@@ -1,7 +1,7 @@
+ {
+   "schema_version": 1,
+   "recovery_commit": "d29a94f3a175eac1f26c548023fedd8695cedfaf",
+-  "integrated_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++  "integrated_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+   "source_history": [
+     "521ac7c218b3faa74281fb72fc36ce74a0951fb3",
+     "822671581383a357c5dc8d3ea9984b408c3e03c6",
+@@ -62,7 +62,8 @@
+     "a985332c447173750394c0875fb961f88c306730",
+     "620cf4770d992d642f822a13dc2539c2605a3500",
+     "ad2bdc76a5bf22cd63b84e2cdee610c1a1b4bd18",
+-    "1d028248683f90f405b2d8e7b71682e3b67317ed"
++    "1d028248683f90f405b2d8e7b71682e3b67317ed",
++    "f10e1eb3825a773cf702569d2258edfdbc8b77dc"
+   ],
+   "upstream_removals": [
+     {
+@@ -1123,7 +1124,7 @@
+       "id": "command-and-dispatch-policy",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/orchestration-v2",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/orchestration-v2/CommandPolicy.ts",
+@@ -1172,7 +1173,7 @@
+       "id": "project-commands",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/project",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/orchestration-v2/ProjectCommands.ts",
+@@ -1224,7 +1225,7 @@
+       "id": "guest-share-decisions",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/guest",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/orchestration-v2/GuestShareDecider.ts",
+@@ -1281,7 +1282,7 @@
+       "id": "provider-recovery",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/orchestration-v2",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "packages/provider-core/src/server/subagentProjection.ts",
+@@ -1333,7 +1334,7 @@
+       "id": "provider-maintenance",
+       "state": "integrated",
+       "domain_owner": "packages/provider-core/src/server",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "packages/provider-core/src/server/maintenanceResolver.ts",
+@@ -1386,7 +1387,7 @@
+       "id": "codex-structured-generation",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/textGeneration",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/provider/codexLaunchArgs.ts",
+@@ -1445,7 +1446,7 @@
+       "id": "codex-process-runtime",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/provider",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/provider/CodexProvider.ts",
+@@ -1503,7 +1504,7 @@
+       "id": "redb-persistence",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/persistence",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/integration/transferBudgetV2.integration.test.ts",
+@@ -2243,7 +2244,7 @@
+       "id": "iroh-transport",
+       "state": "candidate",
+       "domain_owner": "infra/relay",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/ws.ts",
+@@ -2345,7 +2346,7 @@
+       "id": "native-api-component",
+       "state": "candidate",
+       "domain_owner": "apps/server",
+-      "reviewed_upstream_commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
++      "reviewed_upstream_commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+       "upstream_sources": [
+         {
+           "path": "packages/contracts/src/orchestrationV2.ts",
+diff --git a/upstream.lock.json b/upstream.lock.json
+index 952da6451c6464945f79e4ef5e1ae44ba7aa3caa..e67d02cb9cf667820de4fc04ca7b64d62d00dba5 100644
+--- a/upstream.lock.json
++++ b/upstream.lock.json
+@@ -4,9 +4,9 @@
+     "repository": "pingdotgg/t3code",
+     "channel": "default-branch",
+     "branch": "main",
+-    "source_url": "https://github.com/pingdotgg/t3code/commit/1d028248683f90f405b2d8e7b71682e3b67317ed",
+-    "commit": "1d028248683f90f405b2d8e7b71682e3b67317ed",
+-    "root_tree": "89b66260ef9d27ec3d059779ae4c6734be50bb24"
++    "source_url": "https://github.com/pingdotgg/t3code/commit/f10e1eb3825a773cf702569d2258edfdbc8b77dc",
++    "commit": "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
++    "root_tree": "28bdff2a4a131193f3195575576d8dbd27eee3d7"
+   },
+   "qualification": {
+     "status": "unqualified",
+@@ -19,7 +19,7 @@
+     "server": {
+       "path_prefixes": ["apps/server/"],
+       "entries": 1764,
+-      "inventory_sha256": "87aa4e18dad9ce610b52fc56bb4c44de3523b8c438bb9b2a8609a05336731e4b"
++      "inventory_sha256": "bf433746603c0817c582221e3d45094f9370766a2540d8cba28e8d10fc2643dd"
+     },
+     "contracts": {
+       "path_prefixes": ["packages/contracts/"],

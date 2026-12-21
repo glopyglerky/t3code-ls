@@ -1,0 +1,91 @@
+diff --git a/apps/server/src/persistence/redb_application_rows.rs b/apps/server/src/persistence/redb_application_rows.rs
+index cadbd81ccd45a50c703d02c85ad7159d112bdcfd..5990b7c63534d576415128fd65d3d8bcdacda875 100644
+--- a/apps/server/src/persistence/redb_application_rows.rs
++++ b/apps/server/src/persistence/redb_application_rows.rs
+@@ -22,7 +22,7 @@ pub(crate) fn nullable_cell(value: Option<&str>) -> Value {
+     value.map_or_else(|| json!({"type":"null"}), text_cell)
+ }
+ 
+-pub(crate) fn text(row: &Map<String, Value>, name: &str) -> Result<String> {
++pub(crate) fn text_ref<'a>(row: &'a Map<String, Value>, name: &str) -> Result<&'a str> {
+     let cell = row.get(name).ok_or(Error::IncompatibleStore)?;
+     if cell.as_object().is_none_or(|fields| fields.len() != 2)
+         || cell.get("type").and_then(Value::as_str) != Some("text")
+@@ -31,10 +31,13 @@ pub(crate) fn text(row: &Map<String, Value>, name: &str) -> Result<String> {
+     }
+     cell.get("value")
+         .and_then(Value::as_str)
+-        .map(str::to_owned)
+         .ok_or(Error::IncompatibleStore)
+ }
+ 
++pub(crate) fn text(row: &Map<String, Value>, name: &str) -> Result<String> {
++    text_ref(row, name).map(str::to_owned)
++}
++
+ pub(crate) fn nullable(row: &Map<String, Value>, name: &str) -> Result<Option<String>> {
+     if row.get(name) == Some(&json!({"type":"null"})) {
+         Ok(None)
+diff --git a/apps/server/src/persistence/redb_projection_history.rs b/apps/server/src/persistence/redb_projection_history.rs
+index 9159fc02fae8b7bd914a7b0b2434d1debe7aa6a0..4bc62fba9e4728f56f9aa2ed1e2e9f7f4e62cbb9 100644
+--- a/apps/server/src/persistence/redb_projection_history.rs
++++ b/apps/server/src/persistence/redb_projection_history.rs
+@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ use super::read_index::derived::{pull_request_links, sqlite_integer};
+ use super::read_index::{ensure_ready, equal_rows};
+ use super::*;
++use crate::application_rows::text_ref;
+ use crate::application_events::{EventRead, read_events};
+ 
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+@@ -16,7 +17,7 @@ pub enum ProjectionHistoryQuery {
+ }
+ 
+ fn payload(row: &Map<String, Value>) -> Result<Value> {
+-    serde_json::from_str(&text(row, "payload_json")?).map_err(|_| Error::IncompatibleStore)
++    serde_json::from_str(text_ref(row, "payload_json")?).map_err(|_| Error::IncompatibleStore)
+ }
+ 
+ /// SQLite JSON extraction yields SQL scalars; objects and arrays retain JSON text.
+diff --git a/apps/server/src/persistence/redb_projection_records.rs b/apps/server/src/persistence/redb_projection_records.rs
+index e8eb0666e6b4da0ead9766f78ed98df0d9c3438c..50036e92720221075e5fe1aad2ca7dfe43c9614b 100644
+--- a/apps/server/src/persistence/redb_projection_records.rs
++++ b/apps/server/src/persistence/redb_projection_records.rs
+@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ use super::read_index::window::{equal_metadata as compact_rows, read_metadata as compact_row};
+ use super::read_index::{IndexedRow, ensure_ready};
+ use super::*;
++use crate::application_rows::text_ref;
+ 
+ #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+ #[serde(rename_all = "camelCase")]
+@@ -146,7 +147,7 @@ const FIELDS: [ProjectionRecordField; 15] = [
+ const ACTIVE_RUNS: [&str; 5] = ["preparing", "queued", "starting", "running", "waiting"];
+ 
+ fn payload(row: &Map<String, Value>) -> Result<Value> {
+-    serde_json::from_str(&text(row, "payload_json")?).map_err(|_| Error::IncompatibleStore)
++    serde_json::from_str(text_ref(row, "payload_json")?).map_err(|_| Error::IncompatibleStore)
+ }
+ fn selection(values: &Option<Vec<String>>, candidate: Option<&str>) -> bool {
+     values.as_ref().is_none_or(|values| {
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index a559a2c4134d9dee8b24d46141e511f0739308c1..b569d64ba80581a22d4d461a8616219bd793ac94 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use super::read_index::{RowOrder, window};
+ use super::*;
++use crate::application_rows::text_ref;
+ 
+ #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+ #[serde(rename_all = "camelCase", deny_unknown_fields)]
+@@ -90,7 +91,7 @@ struct Meta {
+ impl Meta {
+     fn from_index(row: read_index::IndexedRow) -> Result<Self> {
+         let payload = match row.row.get("payload_json") {
+-            Some(_) => serde_json::from_str(&text(&row.row, "payload_json")?)
++            Some(_) => serde_json::from_str(text_ref(&row.row, "payload_json")?)
+                 .map_err(|_| Error::IncompatibleStore)?,
+             None => Value::Null,
+         };

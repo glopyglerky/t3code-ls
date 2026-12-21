@@ -1,0 +1,174 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index 9e1573a84560edc3d6e86867f21fa4f250b16242..51f2a539face9e4f1e35bc38bf6ce4a6d0158980 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -3,6 +3,7 @@
+ //! Only the generated AND-of-quoted-phrases grammar is accepted, never SQL.
+ 
+ use std::collections::{BTreeMap, BTreeSet};
++use std::future::Future;
+ 
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Map, Value, json};
+@@ -783,20 +784,60 @@ async fn bucket_next_document(
+     }
+ }
+ 
+-async fn next_document(
+-    tx: &mut Transaction,
+-    catalog: &ApplicationCatalog,
+-    term: &str,
+-    maximum: i64,
+-) -> Result<Option<i64>> {
+-    Ok([
+-        legacy_next_document(tx, catalog, term, maximum).await?,
+-        direct_next_document(tx, catalog, term, maximum).await?,
+-        bucket_next_document(tx, catalog, term, maximum).await?,
+-    ]
+-    .into_iter()
+-    .flatten()
+-    .max())
++#[derive(Default)]
++struct PostingFrontier {
++    previous: Option<(i64, Option<i64>)>,
++}
++
++impl PostingFrontier {
++    async fn seek(
++        &mut self,
++        ceiling: i64,
++        probe: impl Future<Output = Result<Option<i64>>>,
++    ) -> Result<Option<i64>> {
++        // An immutable descending range cannot gain a document once it is
++        // exhausted, or hide the previous result while it remains in range.
++        if let Some((bound, document)) = self.previous
++            && ceiling <= bound
++            && document.is_none_or(|rowid| rowid <= ceiling)
++        {
++            return Ok(document);
++        }
++        let document = probe.await?;
++        self.previous = Some((ceiling, document));
++        Ok(document)
++    }
++}
++
++#[derive(Default)]
++struct TermFrontiers {
++    imported: PostingFrontier,
++    direct: PostingFrontier,
++    bucket: PostingFrontier,
++}
++
++impl TermFrontiers {
++    async fn next_document(
++        &mut self,
++        tx: &mut Transaction,
++        catalog: &ApplicationCatalog,
++        term: &str,
++        maximum: i64,
++    ) -> Result<Option<i64>> {
++        let imported = self
++            .imported
++            .seek(maximum, legacy_next_document(tx, catalog, term, maximum))
++            .await?;
++        let direct = self
++            .direct
++            .seek(maximum, direct_next_document(tx, catalog, term, maximum))
++            .await?;
++        let bucket = self
++            .bucket
++            .seek(maximum, bucket_next_document(tx, catalog, term, maximum))
++            .await?;
++        Ok([imported, direct, bucket].into_iter().flatten().max())
++    }
+ }
+ 
+ async fn positions(
+@@ -896,9 +937,14 @@ async fn matching_documents(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
+     input: &str,
++    reuse_frontiers: bool,
+ ) -> Result<Vec<i64>> {
+     let phrases = phrases(input)?;
+     let terms: BTreeSet<&str> = phrases.iter().flatten().map(String::as_str).collect();
++    let mut terms: Vec<_> = terms
++        .into_iter()
++        .map(|term| (term, TermFrontiers::default()))
++        .collect();
+     if terms.is_empty() {
+         return Ok(Vec::new());
+     }
+@@ -906,8 +952,12 @@ async fn matching_documents(
+     let mut result = Vec::new();
+     loop {
+         let mut aligned = true;
+-        for term in &terms {
+-            let Some(found) = next_document(tx, catalog, term, maximum).await? else {
++        for (term, frontiers) in &mut terms {
++            if !reuse_frontiers {
++                // Keep writer-owned reads and their conflict observations.
++                *frontiers = TermFrontiers::default();
++            }
++            let Some(found) = frontiers.next_document(tx, catalog, term, maximum).await? else {
+                 return Ok(result);
+             };
+             if found != maximum {
+@@ -919,7 +969,7 @@ async fn matching_documents(
+             continue;
+         }
+         let mut indexed = BTreeMap::new();
+-        for term in &terms {
++        for (term, _) in &terms {
+             indexed.insert(*term, positions(tx, catalog, term, maximum).await?);
+         }
+         let matches = phrases.iter().all(|phrase| {
+@@ -1198,8 +1248,13 @@ async fn message_hits(
+         if !has_index(&mut session.transaction, &session.catalog).await? {
+             return Err(invalid("lexical index is unavailable"));
+         }
+-        let candidates =
+-            matching_documents(&mut session.transaction, &session.catalog, &input).await?;
++        let candidates = matching_documents(
++            &mut session.transaction,
++            &session.catalog,
++            &input,
++            session.read_snapshot_validation.is_some(),
++        )
++        .await?;
+         let cutoff = if candidates.len() == CANDIDATE_LIMIT {
+             *candidates.last().unwrap()
+         } else {
+@@ -1496,6 +1551,31 @@ impl ApplicationTransactions {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[tokio::test]
++    async fn lexical_frontier_reuses_only_previously_covered_ranges() {
++        let mut cursor = PostingFrontier::default();
++        let mut probes = 0;
++        for (ceiling, on_probe, expected) in [
++            (100, Some(90), Some(90)),
++            (95, None, Some(90)),
++            (90, None, Some(90)),
++            (89, None, None),
++            (i64::MIN, Some(0), None),
++            (110, Some(105), Some(105)),
++        ] {
++            let actual = cursor
++                .seek(ceiling, async {
++                    probes += 1;
++                    Ok(on_probe)
++                })
++                .await
++                .unwrap();
++            assert_eq!(actual, expected);
++        }
++        assert_eq!(probes, 3);
++    }
++
+     #[test]
+     fn sqlite_glob_keeps_case_classes_literal_wildcards_and_nul_boundaries() {
+         for (pattern, text, expected) in [

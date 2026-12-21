@@ -1,0 +1,46 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 336177a3dd46904af8c4f27f36857a342ce3e327..70db0919cb700ae1d80ce53dbf11a463ffb28986 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2791,6 +2791,7 @@ dependencies = [
+  "getrandom 0.4.3",
+  "redb",
+  "regex",
++ "rustix",
+  "same-file",
+  "serde",
+  "serde_json",
+diff --git a/crates/storage/Cargo.toml b/crates/storage/Cargo.toml
+index 8050b400b55b0396e204aa09a751043684f59e45..d8a329b90265d1b91758c68da2a9a65a04a6a1d1 100644
+--- a/crates/storage/Cargo.toml
++++ b/crates/storage/Cargo.toml
+@@ -19,6 +19,9 @@ tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "sync",
+ t3-code-ls-core = { path = "../core" }
+ unicode-segmentation = "=1.13.3"
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++rustix = { version = "=1.1.6", features = ["fs"] }
++
+ [dev-dependencies]
+ getrandom = "=0.4.3"
+ tempfile = "=3.27.0"
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..5e93ff6a60da0cfa938af1998fb6c8233254fcbc 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -347,6 +347,15 @@ fn checked_open(path: &Path, identity: &same_file::Handle) -> Result<Database> {
+     if file_identity(&file)? != *identity {
+         return Err(Error::IncompatibleStore);
+     }
++    // Checked open verifies the file's pages. Let Linux start fetching part
++    // of the file while the same handle acquires the writer and validates it.
++    #[cfg(target_os = "linux")]
++    let _ = rustix::fs::fadvise(
++        &file,
++        0,
++        std::num::NonZeroU64::new(128 * 1024 * 1024),
++        rustix::fs::Advice::WillNeed,
++    );
+     let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+     let locks = Arc::new(OpenLocks {
+         opening: AtomicBool::new(true),

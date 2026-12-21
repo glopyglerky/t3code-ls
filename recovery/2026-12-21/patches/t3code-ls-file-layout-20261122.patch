@@ -1,0 +1,13 @@
+diff --git a/tools/performance-persistence.mjs b/tools/performance-persistence.mjs
+index 9216dc780c8bad3f6c64e18c373e78527d4d61de..d4a3ee655e117a110d663877d9b00b484e71fe9e 100644
+--- a/tools/performance-persistence.mjs
++++ b/tools/performance-persistence.mjs
+@@ -702,6 +702,8 @@ try {
+     seed_sources: [projection.source, project.source],
+   };
+   await save();
++  await NodeFSP.copyFile(fixture.databasePath, NodePath.join(options.output, "synthetic-original.omdb"));
++  process.exit(0);
+   const prepare = async (backend, name) => {
+     const directory = NodePath.join(fixture.root, name);
+     await NodeFSP.mkdir(directory);

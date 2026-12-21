@@ -1,0 +1,44 @@
+diff --git a/apps/server/src/persistence/redb_projection_window_index.rs b/apps/server/src/persistence/redb_projection_window_index.rs
+index 44477de4a7d599576c94eb86fb7bf6e645fd474e..949f15b5c44a026ad56df6b25baad24c3e08a394 100644
+--- a/apps/server/src/persistence/redb_projection_window_index.rs
++++ b/apps/server/src/persistence/redb_projection_window_index.rs
+@@ -50,11 +50,12 @@ pub(crate) fn inline_work_output(type_name: &str, raw: &str) -> bool {
+         || lower.contains("sentmessage")
+ }
+ 
++fn metadata_key(catalog: &ApplicationCatalog, name: &str, primary_digest: &str) -> Vec<u8> {
++    location(catalog, &format!("window-meta/{name}/{primary_digest}"))
++}
++
+ fn key(catalog: &ApplicationCatalog, name: &str, primary: &[Value]) -> Vec<u8> {
+-    location(
+-        catalog,
+-        &format!("window-meta/{name}/{}", request_digest(&json!(primary))),
+-    )
++    metadata_key(catalog, name, &request_digest(&json!(primary)))
+ }
+ 
+ fn whitespace(ch: char) -> bool {
+@@ -484,16 +485,16 @@ pub(crate) async fn equal_metadata(
+         let count = page.len();
+         for (index, bytes) in page {
+             let witness: IndexRow = decode(&bytes)?;
+-            if witness.table != name
+-                || witness.column != column
+-                || &witness.value != value
+-                || index_key(&session.catalog, &witness) != index
+-            {
++            if witness.table != name || witness.column != column || &witness.value != value {
++                return Err(Error::IncompatibleStore);
++            }
++            let digest = request_digest(&json!(witness.primary));
++            if index.strip_prefix(prefix.as_slice()) != Some(digest.as_bytes()) {
+                 return Err(Error::IncompatibleStore);
+             }
+             let bytes = session
+                 .transaction
+-                .get(&key(&session.catalog, name, &witness.primary))
++                .get(&metadata_key(&session.catalog, name, &digest))
+                 .await?
+                 .ok_or(Error::IncompatibleStore)?;
+             let metadata: Metadata = decode(&bytes)?;

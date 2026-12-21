@@ -1,0 +1,24 @@
+diff --git a/apps/server/src/persistence/redb_transactions.rs b/apps/server/src/persistence/redb_transactions.rs
+index 3f5a7c33521137ce6e401c945af1d1bbf2d055ed..de5ed7b5c83b12ae19f8af980c9fbe02a8e22dbf 100644
+--- a/apps/server/src/persistence/redb_transactions.rs
++++ b/apps/server/src/persistence/redb_transactions.rs
+@@ -214,6 +214,10 @@ pub(crate) fn row_prefix(generation: &str, table: &str) -> Result<Vec<u8>> {
+ 
+ pub(crate) fn row_key(generation: &str, table: &str, key: &[Value]) -> Result<Vec<u8>> {
+     validate_key(key)?;
++    validated_row_key(generation, table, key)
++}
++
++fn validated_row_key(generation: &str, table: &str, key: &[Value]) -> Result<Vec<u8>> {
+     let mut encoded = row_prefix(generation, table)?;
+     encoded.extend_from_slice(request_digest(&json!(key)).as_bytes());
+     Ok(encoded)
+@@ -244,7 +248,7 @@ pub(crate) fn decode_row(
+     let value: ApplicationRow =
+         serde_json::from_slice(bytes).map_err(|_| Error::IncompatibleStore)?;
+     validate_row(table, &value.key, &value.row).map_err(|_| Error::IncompatibleStore)?;
+-    if row_key(&catalog.generation, &table.name, &value.key)? != encoded_key {
++    if validated_row_key(&catalog.generation, &table.name, &value.key)? != encoded_key {
+         return Err(Error::IncompatibleStore);
+     }
+     Ok(value)

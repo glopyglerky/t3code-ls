@@ -1,0 +1,21 @@
+diff --git a/apps/server/src/orchestration-v2/NativeDatabase.ts b/apps/server/src/orchestration-v2/NativeDatabase.ts
+index 073cc5a881f00405a9cc66a71736df0e78936566..548f380543ad012f996f9ae13bfe3e960b8f5eaf 100644
+--- a/apps/server/src/orchestration-v2/NativeDatabase.ts
++++ b/apps/server/src/orchestration-v2/NativeDatabase.ts
+@@ -367,6 +367,7 @@ export const make = Effect.fn("NativeDatabase.make")(function* (config: {
+     response: Schema.Decoder<A>,
+     shuttingDown = false,
+   ) {
++    const profileStart = performance.now();
+     const encoded = `${yield* encodeRequest(input).pipe(
+       Effect.mapError((cause) => new NativeDatabaseInputError({ stage: "request", cause })),
+     )}\n`;
+@@ -411,6 +412,8 @@ export const make = Effect.fn("NativeDatabase.make")(function* (config: {
+         Effect.fromOption(result, () => new NativeDatabaseOutcomeUnknown({ stage: "timeout" })),
+       ),
+       Effect.onExit((exit) => {
++        const operation = (input as { operation: string }).operation;
++        console.error("T3_DB_ROUND_TRIP", mode, operation, (performance.now() - profileStart).toFixed(3));
+         session.pending = undefined;
+         if (
+           Exit.isSuccess(exit) ||

@@ -1,0 +1,261 @@
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index 312e4317cd7809dcd76f11f5ad1fe39789940da2..0b13605ff8054849a337024c965a6d89848d9b9d 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -384,6 +384,47 @@ impl ThreadData {
+             providers: related(session, PROVIDER_THREADS, "_shell_thread", id).await?,
+         })
+     }
++    async fn load_grouped(session: &mut Session, ids: &[String]) -> Result<Option<Vec<Self>>> {
++        let relationships = [
++            (RUNS, "thread_id"),
++            (ITEMS, "_shell_thread"),
++            (MESSAGES, "_shell_thread"),
++            (REQUESTS, "_shell_thread"),
++            (PLANS, "_shell_thread"),
++            (PROVIDER_THREADS, "_shell_thread"),
++        ];
++        let mut groups: [BTreeMap<String, Vec<read_index::IndexedRow>>; 6] = Default::default();
++        for ((table, column), group) in relationships.into_iter().zip(&mut groups) {
++            let Some(rows) = window::grouped_thread_metadata(session, table, column, ids).await?
++            else {
++                return Ok(None);
++            };
++            *group = rows;
++        }
++        let mut data = Vec::with_capacity(ids.len());
++        for id in ids {
++            let [runs, items, messages, requests, plans, providers] = groups
++                .each_mut()
++                .map(|group| group.remove(id).unwrap_or_default());
++            let decode = |rows: Vec<read_index::IndexedRow>| {
++                rows.into_iter()
++                    .map(Meta::from_index)
++                    .collect::<Result<Vec<_>>>()
++            };
++            let mut runs = decode(runs)?;
++            sort_runs(&mut runs)?;
++            data.push(Self {
++                runs,
++                items: decode(items)?,
++                messages: decode(messages)?,
++                requests: decode(requests)?,
++                plans: decode(plans)?,
++                providers: decode(providers)?,
++            });
++        }
++        Ok(Some(data))
++    }
++
+     async fn silent_runs(&self, session: &mut Session) -> Result<BTreeSet<String>> {
+         let mut silent = BTreeSet::new();
+         for run in &self.runs {
+@@ -628,9 +669,13 @@ async fn shell_thread(
+     session: &mut Session,
+     thread: &Meta,
+     include_worktree: bool,
++    grouped: Option<ThreadData>,
+ ) -> Result<Value> {
+     let id = thread.id(THREADS)?;
+-    let data = ThreadData::load(session, &id).await?;
++    let data = match grouped {
++        Some(data) => data,
++        None => ThreadData::load(session, &id).await?,
++    };
+     let silent = data.silent_runs(session).await?;
+     let presentable = |run: &&Meta| !silent.contains(run.col("run_id").unwrap_or(""));
+     let presented = presented_run(&data, &silent)?;
+@@ -1057,9 +1102,20 @@ async fn query(session: &mut Session, input: ProjectionShellQuery) -> Result<Val
+         ProjectionShellQuery::Threads { thread_id, options } => {
+             let options = options.unwrap_or_default();
+             let include_worktree = options.worktree_path.is_some();
+-            let mut result = Vec::new();
+-            for thread in shell_threads(session, thread_id.as_deref(), &options).await? {
+-                result.push(shell_thread(session, &thread, include_worktree).await?);
++            let threads = shell_threads(session, thread_id.as_deref(), &options).await?;
++            let grouped = if threads.len() >= 64
++                && options.location.as_deref() == Some("active")
++                && session.read_snapshot_validation.is_some()
++            {
++                let ids = threads.iter().map(|thread| thread.id(THREADS)).collect::<Result<Vec<_>>>()?;
++                ThreadData::load_grouped(session, &ids).await?
++            } else {
++                None
++            };
++            let mut groups = grouped.into_iter().flatten();
++            let mut result = Vec::with_capacity(threads.len());
++            for thread in threads {
++                result.push(shell_thread(session, &thread, include_worktree, groups.next()).await?);
+             }
+             Ok(json!(result))
+         }
+diff --git a/apps/server/src/persistence/redb_projection_window_index.rs b/apps/server/src/persistence/redb_projection_window_index.rs
+index 44477de4a7d599576c94eb86fb7bf6e645fd474e..1dc956ab98a801d0804696676180e0338744067e 100644
+--- a/apps/server/src/persistence/redb_projection_window_index.rs
++++ b/apps/server/src/persistence/redb_projection_window_index.rs
+@@ -2,6 +2,7 @@
+ //! message bodies, plan markdown, and potentially megabytes of tool output.
+ 
+ use super::*;
++use std::collections::BTreeMap;
+ 
+ #[derive(Deserialize, Serialize, PartialEq)]
+ #[serde(deny_unknown_fields)]
+@@ -461,6 +462,39 @@ pub(super) async fn remove(
+     }
+ }
+ 
++fn index_witness(
++    catalog: &ApplicationCatalog,
++    name: &str,
++    column: &str,
++    value: &Value,
++    key: &[u8],
++    bytes: &[u8],
++) -> Result<IndexRow> {
++    let witness: IndexRow = decode(bytes)?;
++    if witness.table != name
++        || witness.column != column
++        || &witness.value != value
++        || index_key(catalog, &witness) != key
++    {
++        return Err(Error::IncompatibleStore);
++    }
++    Ok(witness)
++}
++
++fn checked_metadata(name: &str, witness: IndexRow, bytes: &[u8]) -> Result<IndexedRow> {
++    let metadata: Metadata = decode(bytes)?;
++    if metadata.table != name
++        || metadata.primary != witness.primary
++        || metadata.order != witness.order
++    {
++        return Err(Error::IncompatibleStore);
++    }
++    Ok(IndexedRow {
++        row: metadata.row,
++        order: metadata.order,
++    })
++}
++
+ pub(crate) async fn equal_metadata(
+     session: &mut Session,
+     name: &str,
+@@ -483,30 +517,13 @@ pub(crate) async fn equal_metadata(
+         let page = session.transaction.scan(&cursor, &end, 128).await?;
+         let count = page.len();
+         for (index, bytes) in page {
+-            let witness: IndexRow = decode(&bytes)?;
+-            if witness.table != name
+-                || witness.column != column
+-                || &witness.value != value
+-                || index_key(&session.catalog, &witness) != index
+-            {
+-                return Err(Error::IncompatibleStore);
+-            }
++            let witness = index_witness(&session.catalog, name, column, value, &index, &bytes)?;
+             let bytes = session
+                 .transaction
+                 .get(&key(&session.catalog, name, &witness.primary))
+                 .await?
+                 .ok_or(Error::IncompatibleStore)?;
+-            let metadata: Metadata = decode(&bytes)?;
+-            if metadata.table != name
+-                || metadata.primary != witness.primary
+-                || metadata.order != witness.order
+-            {
+-                return Err(Error::IncompatibleStore);
+-            }
+-            result.push(IndexedRow {
+-                row: metadata.row,
+-                order: metadata.order,
+-            });
++            result.push(checked_metadata(name, witness, &bytes)?);
+             cursor = index;
+             cursor.push(0);
+         }
+@@ -517,6 +534,84 @@ pub(crate) async fn equal_metadata(
+     Ok(result)
+ }
+ 
++/// Scan a relationship once when a large immutable shell selects many groups.
++/// Rows outside the requested key ranges are skipped before their values are decoded.
++pub(crate) async fn grouped_thread_metadata(
++    session: &mut Session,
++    name: &str,
++    column: &str,
++    threads: &[String],
++) -> Result<Option<BTreeMap<String, Vec<IndexedRow>>>> {
++    let namespace = location(&session.catalog, &format!("rows/{name}/{column}/"));
++    let bound = prefix_end(&namespace);
++    let expected: BTreeMap<_, _> = threads
++        .iter()
++        .map(|thread| {
++            let value = text_cell(thread);
++            (
++                index_prefix(&session.catalog, name, column, &value),
++                (thread, value),
++            )
++        })
++        .collect();
++    if expected.len() != threads.len() {
++        return Ok(None);
++    }
++    let Some(group_key_len) = expected.keys().next().map(Vec::len) else {
++        return Ok(Some(BTreeMap::new()));
++    };
++    let mut groups: BTreeMap<String, Vec<IndexedRow>> = BTreeMap::new();
++    let mut cursor = namespace;
++    let mut bytes_seen = 0usize;
++    loop {
++        let entries = match session.transaction.scan(&cursor, &bound, 128).await {
++            Ok(entries) => entries,
++            Err(Error::ResourceLimit(_)) => return Ok(None),
++            Err(error) => return Err(error),
++        };
++        let count = entries.len();
++        let mut page = Vec::new();
++        for (key, bytes) in entries {
++            bytes_seen = bytes_seen.saturating_add(key.len() + bytes.len());
++            if bytes_seen > 4 * 1024 * 1024 {
++                return Ok(None);
++            }
++            if let Some((thread, value)) = key
++                .get(..group_key_len)
++                .and_then(|prefix| expected.get(prefix))
++            {
++                let witness = index_witness(&session.catalog, name, column, value, &key, &bytes)?;
++                page.push((*thread, witness));
++            }
++            cursor = key;
++            cursor.push(0);
++        }
++        let keys = page
++            .iter()
++            .map(|(_, witness)| key(&session.catalog, name, &witness.primary))
++            .collect::<Vec<_>>();
++        let values = match session.transaction.get_many(&keys).await {
++            Ok(values) => values,
++            Err(Error::ResourceLimit(_)) => return Ok(None),
++            Err(error) => return Err(error),
++        };
++        for ((thread, witness), bytes) in page.into_iter().zip(values) {
++            let bytes = bytes.ok_or(Error::IncompatibleStore)?;
++            bytes_seen = bytes_seen.saturating_add(bytes.len());
++            if bytes_seen > 4 * 1024 * 1024 {
++                return Ok(None);
++            }
++            groups
++                .entry(thread.clone())
++                .or_default()
++                .push(checked_metadata(name, witness, &bytes)?);
++        }
++        if count < 128 {
++            return Ok(Some(groups));
++        }
++    }
++}
++
+ pub(crate) async fn read_metadata(
+     session: &mut Session,
+     name: &str,

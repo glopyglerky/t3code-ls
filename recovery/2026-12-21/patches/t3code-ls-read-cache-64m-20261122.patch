@@ -1,0 +1,13 @@
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index fe1df2de11b9df7041dc2f0739e04d73053f5256..d37c9a5cede2603bad5ce87410d5edb2e5d27f30 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -177,7 +177,7 @@ fn builder() -> redb::Builder {
+     builder
+         .set_concurrency_mode(ConcurrencyMode::MultiWriter)
+         .set_check_integrity_on_open(true)
+-        .set_cache_size(32 * 1024 * 1024);
++        .set_cache_size(64 * 1024 * 1024);
+     builder
+ }
+ 

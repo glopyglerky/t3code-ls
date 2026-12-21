@@ -1,0 +1,221 @@
+diff --git a/apps/server/src/persistence/redb_projection_window_index.rs b/apps/server/src/persistence/redb_projection_window_index.rs
+index 44477de4a7d599576c94eb86fb7bf6e645fd474e..7079266aabf7fca6b9b8f297d8cd1d4e11b22da0 100644
+--- a/apps/server/src/persistence/redb_projection_window_index.rs
++++ b/apps/server/src/persistence/redb_projection_window_index.rs
+@@ -12,6 +12,125 @@ struct Metadata {
+     row: Map<String, Value>,
+ }
+ 
++const COMPACT_METADATA_PREFIX: &[u8] = b"\0t3-window-1";
++
++fn append_bytes(output: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
++    let length = u32::try_from(bytes.len()).map_err(|_| Error::IncompatibleStore)?;
++    output.extend_from_slice(&length.to_le_bytes());
++    output.extend_from_slice(bytes);
++    Ok(())
++}
++
++fn encode_metadata(metadata: &Metadata) -> Result<Vec<u8>> {
++    let legacy = encode(metadata)?;
++    if legacy.len() > crate::MAX_BATCH_BYTES {
++        return Ok(legacy);
++    }
++    let mut output = Vec::with_capacity(legacy.len());
++    output.extend_from_slice(COMPACT_METADATA_PREFIX);
++    append_bytes(&mut output, metadata.table.as_bytes())?;
++    append_bytes(&mut output, &encode(&metadata.primary)?)?;
++    output.push(metadata.order.epoch);
++    output.extend_from_slice(&metadata.order.ordinal.to_le_bytes());
++    let columns = u32::try_from(metadata.row.len()).map_err(|_| Error::IncompatibleStore)?;
++    output.extend_from_slice(&columns.to_le_bytes());
++    for (column, value) in &metadata.row {
++        let Some(cell) = value.as_object() else {
++            return Ok(legacy);
++        };
++        let Some(kind) = cell.get("type").and_then(Value::as_str) else {
++            return Ok(legacy);
++        };
++        let text = match cell.len() {
++            1 => None,
++            2 => match cell.get("value").and_then(Value::as_str) {
++                Some(text) => Some(text),
++                None => return Ok(legacy),
++            },
++            _ => return Ok(legacy),
++        };
++        append_bytes(&mut output, column.as_bytes())?;
++        append_bytes(&mut output, kind.as_bytes())?;
++        output.push(u8::from(text.is_some()));
++        if let Some(text) = text {
++            append_bytes(&mut output, text.as_bytes())?;
++        }
++    }
++    if output.len() >= legacy.len() {
++        return Ok(legacy);
++    }
++    Ok(output)
++}
++
++struct MetadataBytes<'a>(&'a [u8]);
++
++impl<'a> MetadataBytes<'a> {
++    fn take(&mut self, size: usize) -> Result<&'a [u8]> {
++        let (prefix, rest) = self
++            .0
++            .split_at_checked(size)
++            .ok_or(Error::IncompatibleStore)?;
++        self.0 = rest;
++        Ok(prefix)
++    }
++
++    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
++        self.take(N)?
++            .try_into()
++            .map_err(|_| Error::IncompatibleStore)
++    }
++
++    fn bytes(&mut self) -> Result<&'a [u8]> {
++        let length = u32::from_le_bytes(self.array()?) as usize;
++        self.take(length)
++    }
++
++    fn string(&mut self) -> Result<String> {
++        std::str::from_utf8(self.bytes()?)
++            .map(str::to_owned)
++            .map_err(|_| Error::IncompatibleStore)
++    }
++}
++
++fn decode_metadata(bytes: &[u8]) -> Result<Metadata> {
++    let Some(bytes) = bytes.strip_prefix(COMPACT_METADATA_PREFIX) else {
++        return decode(bytes);
++    };
++    let mut input = MetadataBytes(bytes);
++    let table = input.string()?;
++    let primary = decode(input.bytes()?)?;
++    let order = RowOrder {
++        epoch: input.array::<1>()?[0],
++        ordinal: u64::from_le_bytes(input.array()?),
++    };
++    let columns = u32::from_le_bytes(input.array()?);
++    let mut row = Map::new();
++    for _ in 0..columns {
++        let column = input.string()?;
++        let mut cell = Map::new();
++        cell.insert("type".into(), Value::String(input.string()?));
++        match input.array::<1>()?[0] {
++            0 => {}
++            1 => {
++                cell.insert("value".into(), Value::String(input.string()?));
++            }
++            _ => return Err(Error::IncompatibleStore),
++        }
++        if row.insert(column, Value::Object(cell)).is_some() {
++            return Err(Error::IncompatibleStore);
++        }
++    }
++    if !input.0.is_empty() {
++        return Err(Error::IncompatibleStore);
++    }
++    Ok(Metadata {
++        table,
++        primary,
++        order,
++        row,
++    })
++}
++
+ pub(crate) fn inline_work_output(type_name: &str, raw: &str) -> bool {
+     if type_name != "dynamic_tool" {
+         return false;
+@@ -440,8 +559,11 @@ pub(super) async fn insert(
+     order: RowOrder,
+ ) -> Result<()> {
+     let metadata = compact(name, row, order)?;
+-    tx.put(key(catalog, name, &metadata.primary), encode(&metadata)?)
+-        .await
++    tx.put(
++        key(catalog, name, &metadata.primary),
++        encode_metadata(&metadata)?,
++    )
++    .await
+ }
+ 
+ pub(super) async fn remove(
+@@ -455,7 +577,7 @@ pub(super) async fn remove(
+     let expected = compact(name, row, order)?;
+     let key = key(catalog, name, &expected.primary);
+     match tx.get(&key).await? {
+-        Some(bytes) if decode::<Metadata>(&bytes)? == expected => tx.delete(key).await,
++        Some(bytes) if decode_metadata(&bytes)? == expected => tx.delete(key).await,
+         None if !strict => Ok(()),
+         _ => Err(Error::IncompatibleStore),
+     }
+@@ -496,7 +618,7 @@ pub(crate) async fn equal_metadata(
+                 .get(&key(&session.catalog, name, &witness.primary))
+                 .await?
+                 .ok_or(Error::IncompatibleStore)?;
+-            let metadata: Metadata = decode(&bytes)?;
++            let metadata = decode_metadata(&bytes)?;
+             if metadata.table != name
+                 || metadata.primary != witness.primary
+                 || metadata.order != witness.order
+@@ -531,7 +653,7 @@ pub(crate) async fn read_metadata(
+     else {
+         return Ok(None);
+     };
+-    let metadata: Metadata = decode(&bytes)?;
++    let metadata = decode_metadata(&bytes)?;
+     if metadata.table != name || metadata.primary != primary {
+         return Err(Error::IncompatibleStore);
+     }
+@@ -600,3 +722,49 @@ mod compact_tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod metadata_wire_tests {
++    use super::*;
++
++    #[test]
++    fn compact_metadata_wire_preserves_legacy_rows_and_rejects_damage() {
++        let metadata = Metadata {
++            table: ITEMS.into(),
++            primary: vec![text_cell("item")],
++            order: RowOrder {
++                epoch: 1,
++                ordinal: 55,
++            },
++            row: Map::from_iter([
++                ("turn_item_id".into(), text_cell("item")),
++                ("ordinal".into(), int_cell(i64::MIN)),
++                ("run_id".into(), nullable_cell(None)),
++                (
++                    "payload_json".into(),
++                    text_cell(&"{\"text\":\"A🦊\"}".repeat(15)),
++                ),
++            ]),
++        };
++        let legacy = encode(&metadata).unwrap();
++        let compact = encode_metadata(&metadata).unwrap();
++        assert!(compact.starts_with(COMPACT_METADATA_PREFIX));
++        assert!(compact.len() < legacy.len());
++        assert!(decode_metadata(&legacy).unwrap() == metadata);
++        assert!(decode_metadata(&compact).unwrap() == metadata);
++        for end in COMPACT_METADATA_PREFIX.len()..compact.len() {
++            assert!(decode_metadata(&compact[..end]).is_err());
++        }
++        let mut extra = compact;
++        extra.push(0);
++        assert!(decode_metadata(&extra).is_err());
++
++        let mut historical = metadata;
++        historical
++            .row
++            .insert("unknown".into(), json!(["legacy", 1]));
++        let encoded = encode_metadata(&historical).unwrap();
++        assert!(!encoded.starts_with(COMPACT_METADATA_PREFIX));
++        assert!(decode_metadata(&encoded).unwrap() == historical);
++    }
++}

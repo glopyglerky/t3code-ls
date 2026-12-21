@@ -1,0 +1,66 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index cd135c1dd784cd7ceb5560ae2e4dbe3a1109c76f..83006cbef43f0c5b64d666f42ac8e071799d965d 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -2,6 +2,7 @@
+ //! Exact source FTS5 positions are imported, including stale/orphan postings.
+ //! Only the generated AND-of-quoted-phrases grammar is accepted, never SQL.
+ 
++use std::borrow::Cow;
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use serde::{Deserialize, Serialize};
+@@ -58,11 +59,13 @@ pub enum ThreadSearchQuery {
+     },
+ }
+ 
+-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
++#[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+-struct Posting {
+-    term: String,
+-    rowid: String,
++struct Posting<'a> {
++    #[serde(borrow)]
++    term: Cow<'a, str>,
++    #[serde(borrow)]
++    rowid: Cow<'a, str>,
+     offset: u64,
+ }
+ 
+@@ -119,7 +122,7 @@ fn invalid(message: &str) -> Error {
+ fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+     serde_json::to_vec(value).map_err(|_| Error::IncompatibleStore)
+ }
+-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
++fn decode<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T> {
+     serde_json::from_slice(bytes).map_err(|_| Error::IncompatibleStore)
+ }
+ fn metadata(catalog: &ApplicationCatalog, suffix: &str) -> Vec<u8> {
+@@ -301,7 +304,7 @@ fn add_position(positions: &mut Positions, offset: u64) -> Result<()> {
+     positions.push([offset, offset]);
+     Ok(())
+ }
+-fn posting_key(catalog: &ApplicationCatalog, posting: &Posting) -> Result<Vec<u8>> {
++fn posting_key(catalog: &ApplicationCatalog, posting: &Posting<'_>) -> Result<Vec<u8>> {
+     let rowid = posting
+         .rowid
+         .parse::<i64>()
+@@ -670,7 +673,7 @@ async fn legacy_next_document(
+         let Some((key, bytes)) = tx.scan(&start, &prefix_end(&prefix), 1).await?.pop() else {
+             return Ok(None);
+         };
+-        let posting: Posting = decode(&bytes)?;
++        let posting: Posting<'_> = decode(&bytes)?;
+         let rowid = posting
+             .rowid
+             .parse::<i64>()
+@@ -843,7 +846,7 @@ async fn positions(
+         let page = tx.scan(&cursor, &end, 128).await?;
+         let count = page.len();
+         for (key, bytes) in page {
+-            let posting: Posting = decode(&bytes)?;
++            let posting: Posting<'_> = decode(&bytes)?;
+             if posting.term != term || posting.rowid != rowid.to_string() || {
+                 let mut expected = prefix.clone();
+                 expected.extend_from_slice(format!("{:016x}", posting.offset).as_bytes());

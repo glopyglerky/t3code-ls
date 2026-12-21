@@ -1,0 +1,35 @@
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..f19911862b43cdbeef47c7dae53a159abdc8685e 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -1265,6 +1265,7 @@ struct StagedCommit {
+ }
+ 
+ fn commit_staged(transaction: WriteTransaction, staged: StagedCommit) -> Result<()> {
++    let mut writes = staged.writes;
+     {
+         let mut table = transaction.open_table(TABLE).map_err(storage_error)?;
+         for (key, observed) in staged.reads {
+@@ -1272,6 +1273,13 @@ fn commit_staged(transaction: WriteTransaction, staged: StagedCommit) -> Result<
+             if current.as_ref().map(|value| value.value()) != observed.as_deref() {
+                 return Err(Error::TransactionConflict);
+             }
++            // This owned observation was checked against the commit snapshot.
++            // Elide only byte-identical final values and preserve conflict checks.
++            if let std::collections::btree_map::Entry::Occupied(write) = writes.entry(key)
++                && write.get() == &observed
++            {
++                write.remove();
++            }
+         }
+         for (key, observed) in staged.mutation_reads {
+             let current = table.get(key.as_slice()).map_err(storage_error)?;
+@@ -1284,7 +1292,7 @@ fn commit_staged(transaction: WriteTransaction, staged: StagedCommit) -> Result<
+                 return Err(Error::TransactionConflict);
+             }
+         }
+-        for (key, value) in staged.writes {
++        for (key, value) in writes {
+             match value {
+                 Some(value) => {
+                     table

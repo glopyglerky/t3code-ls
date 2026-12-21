@@ -1,0 +1,172 @@
+diff --git a/.lust-daemon-3e03db3b.sock.lock b/.lust-daemon-3e03db3b.sock.lock
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b5ef9a0830ef9d58839faf2f99d9d7e57fef163
+--- /dev/null
++++ b/.lust-daemon-3e03db3b.sock.lock
+@@ -0,0 +1 @@
++2501091
+\ No newline at end of file
+diff --git a/apps/server/src/guest/guest_uploads.rs b/apps/server/src/guest/guest_uploads.rs
+index 69111fb1e59664ebcd8af31f06279afc07296c2b..c798920bcabc93779f5cea26fe6c164be3b962e8 100644
+--- a/apps/server/src/guest/guest_uploads.rs
++++ b/apps/server/src/guest/guest_uploads.rs
+@@ -88,7 +88,15 @@ fn units(value: &str) -> Vec<u16> {
+ }
+ 
+ fn equals_ascii(value: &[u16], ascii: &str) -> bool {
+-    value.iter().copied().eq(ascii.bytes().map(u16::from))
++    if value.len() != ascii.len() {
++        return false;
++    }
++    for (index, byte) in ascii.bytes().enumerate() {
++        if value[index] != u16::from(byte) {
++            return false;
++        }
++    }
++    true
+ }
+ 
+ fn starts_with_ascii(value: &[u16], ascii: &str) -> bool {
+@@ -220,10 +228,7 @@ mod tests {
+             classify_uploads(&vec![invalid.clone(); 5]),
+             Err(UploadRejection::TooManyFiles)
+         );
+-        assert_eq!(
+-            classify_uploads(&[invalid]),
+-            Err(UploadRejection::TooLarge)
+-        );
++        assert_eq!(classify_uploads(&[invalid]), Err(UploadRejection::TooLarge));
+         let exact = upload("exact", "text/plain", MAX_ATTACHMENT_BYTES, &[]);
+         assert_eq!(
+             classify_uploads(&[exact]).unwrap()[0].size_bytes,
+@@ -302,8 +307,8 @@ mod tests {
+     #[test]
+     fn names_replace_controls_before_trim_and_preserve_split_surrogates() {
+         let blocked = [
+-            0x0000, 0x0009, 0x001f, 0x007f, 0x009f, 0x002f, 0x005c, 0x061c, 0x200e, 0x200f,
+-            0x202a, 0x202e, 0x2066, 0x2069,
++            0x0000, 0x0009, 0x001f, 0x007f, 0x009f, 0x002f, 0x005c, 0x061c, 0x200e, 0x200f, 0x202a,
++            0x202e, 0x2066, 0x2069,
+         ];
+         let mut source = upload("", "text/plain", 1.0, &[]);
+         source.name_units = [vec![0x2003], blocked.to_vec(), vec![0x3000]].concat();
+@@ -343,7 +348,10 @@ mod tests {
+                 .map(|size| upload("file", "text/plain", *size, &[]))
+                 .collect::<Vec<_>>()
+         };
+-        assert!(classify_uploads(&with_sizes(&[1e30, MAX_ATTACHMENT_BYTES + 1.0, -1e30])).is_ok());
++        assert!(
++            classify_uploads(&with_sizes(&[1e30, MAX_ATTACHMENT_BYTES + 1.0, -1e30])).is_ok(),
++            "preserve sequential rounding"
++        );
+         assert_eq!(
+             classify_uploads(&with_sizes(&[1e30, -1e30, MAX_ATTACHMENT_BYTES + 1.0])),
+             Err(UploadRejection::TooLarge)
+diff --git a/crates/core/src/maintenance.rs b/crates/core/src/maintenance.rs
+index 65bef79c30efa958b0e6f1426f086ef05537bca5..05479b714b3c6d2f7750448ede6d80b5eab1f83f 100644
+--- a/crates/core/src/maintenance.rs
++++ b/crates/core/src/maintenance.rs
+@@ -187,9 +187,13 @@ pub fn make_targeted_update_action(
+     let mut selected = original_update_action(update);
+     selected.args[package_index] = target.clone();
+     if let Some(command_index) = selected.command.rfind(previous) {
+-        selected
+-            .command
+-            .replace_range(command_index..command_index + previous.len(), &target);
++        let after = command_index + previous.len();
++        selected.command = format!(
++            "{}{}{}",
++            &selected.command[..command_index],
++            target,
++            &selected.command[after..]
++        );
+     }
+     Some(selected)
+ }
+@@ -1024,7 +1028,12 @@ mod tests {
+         );
+         assert_eq!(
+             selected.args,
+-            ["add", "雪/pkg@01.2.003", "雪/pkg", "雪/pkg@latest"]
++            vec![
++                "add".to_string(),
++                "雪/pkg@01.2.003".to_string(),
++                "雪/pkg".to_string(),
++                "雪/pkg@latest".to_string(),
++            ]
+         );
+         assert_eq!(input.args[1], "雪/pkg@latest");
+ 
+diff --git a/tools/check-lust.py b/tools/check-lust.py
+index 9001612a997f25f75754297da2d7f9b0a5aebf85..b61953d1b99ca3af7f5a55e023e2df64ff94b002 100755
+--- a/tools/check-lust.py
++++ b/tools/check-lust.py
+@@ -73,7 +73,9 @@ def source_hashes() -> dict[str, str]:
+               ROOT / "tools/server-test-runtime/package.json",
+               ROOT / "tools/server-test-runtime/package-lock.json",
+               ROOT / "upstream.lock.json", Path(__file__).resolve(), PIN_FILE]
+-    files += [REPO / "apps/server/src/orchestration-v2/NativeDispatchFacts.ts",
++    files += [REPO / "apps/server/src/guest/guest_uploads.rs",
++              REPO / "apps/server/src/provider/provider_update_verification.rs",
++              REPO / "apps/server/src/orchestration-v2/NativeDispatchFacts.ts",
+               REPO / "apps/server/src/orchestration-v2/NativeDispatchPolicy.ts",
+               REPO / "apps/server/src/orchestration-v2/NativeCommandPolicy.ts",
+               REPO / "apps/server/src/orchestration-v2/NativeGuestShare.ts",
+@@ -143,6 +145,33 @@ def source_hashes() -> dict[str, str]:
+     return hashes
+ 
+ 
++def render_unit_tests(output: Path) -> None:
++    # The Lust test frontend accepts a single source file. Keep module names
++    # and exact bodies so crate-relative imports retain their normal meaning.
++    library = ROOT / "crates/core/src/lib.rs"
++    declarations = re.findall(r'(?m)^(?:#\[path = "([^"]+)"\]\n)?pub mod (\w+);$',
++                              library.read_text())
++    sources = {
++        name: (library.parent / (relative or f"{name}.rs")).read_bytes()
++        for relative, name in declarations
++    }
++    needed = {name for name, body in sources.items() if re.search(rb"#\[\s*test\s*\]", body)}
++    if not needed:
++        raise RuntimeError("Core has no unit test modules")
++    pending = sorted(needed)
++    while pending:
++        module = pending.pop()
++        for reference in re.findall(rb"\bcrate::(\w+)", sources[module]):
++            dependency = reference.decode("ascii")
++            if dependency in sources and dependency not in needed:
++                needed.add(dependency)
++                pending.append(dependency)
++    output.write_bytes(b"".join(
++        f"mod {module} {{\n".encode() + sources[module] + b"\n}\n"
++        for module in sorted(needed)
++    ))
++
++
+ def test_summary(output: str) -> dict:
+     records = [json.loads(line) for line in output.splitlines() if line.strip()]
+     summaries = [entry for entry in records if entry.get("kind") == "summary"]
+@@ -232,17 +261,12 @@ def main() -> int:
+             run([str(lust), "check", "crates/core/src/lib.rs", "--manifest-path",
+                  "crates/core/Cargo.toml", "--lib", "--package", "t3_code_ls_core", "--json"],
+                 cwd=ROOT, env=env, receipt=receipt, name="check core with Lust")
+-            # Lust's test harness rejects file modules. Execute each original
+-            # module containing inline unit tests, without rewriting the source.
+-            test_files = [path for path in sorted((ROOT / "crates/core/src").rglob("*.rs"))
+-                          if re.search(r"#\[\s*test\s*\]", path.read_text())]
+-            if not test_files:
+-                raise RuntimeError("Core has no unit test roots")
+-            receipt["unit_tests"] = []
+-            for path in test_files:
+-                result = run([str(lust), "test", str(path), "--json"], cwd=ROOT, env=env,
+-                             receipt=receipt, name=f"test {path.name} with Lust")
+-                receipt["unit_tests"].append(test_summary(result.stdout))
++            unit_tests = work / "core-tests.rs"
++            render_unit_tests(unit_tests)
++            receipt["unit_test_source_sha256"] = sha256(unit_tests)
++            result = run([str(lust), "test", str(unit_tests), "--json"], cwd=ROOT,
++                         env=env, receipt=receipt, name="test core modules with Lust")
++            receipt["unit_tests"] = [test_summary(result.stdout)]
+             generation_checks = work / "generation-checks-lust"
+             run([str(lust), "build", "crates/core/examples/generation_checks.rs",
+                  "--manifest-path", "crates/core/Cargo.toml", "--bin", "generation_checks",

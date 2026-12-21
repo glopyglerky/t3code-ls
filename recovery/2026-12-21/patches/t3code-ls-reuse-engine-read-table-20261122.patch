@@ -1,0 +1,145 @@
+diff --git a/crates/storage/src/backend.rs b/crates/storage/src/backend.rs
+index abfbffabf14b254546ca8ace1c460f1f20ec5c79..7a401558fd537300ed69462c8b41f30e295a25fd 100644
+--- a/crates/storage/src/backend.rs
++++ b/crates/storage/src/backend.rs
+@@ -5,15 +5,15 @@ use std::io;
+ use std::ops::Bound;
+ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, Mutex, TryLockError, mpsc};
++use std::sync::{Arc, Mutex, OnceLock, TryLockError, mpsc};
+ use std::time::{Duration, Instant};
+ 
+ #[cfg(unix)]
+ use std::os::unix::fs::OpenOptionsExt;
+ 
+ use redb::{
+-    BackendError, ConcurrencyMode, Database, Durability, ReadOnlyDatabase, ReadTransaction,
+-    ReadableDatabase, ReadableTable, StorageBackend, TableDefinition, TableHandle,
++    BackendError, ConcurrencyMode, Database, Durability, ReadOnlyDatabase, ReadOnlyTable,
++    ReadTransaction, ReadableDatabase, ReadableTable, StorageBackend, TableDefinition, TableHandle,
+     WriteTransaction,
+ };
+ use sha2::{Digest, Sha256};
+@@ -785,7 +785,7 @@ impl Backend {
+             .map_err(worker_error)??;
+         Ok(Transaction {
+             backend: self.clone(),
+-            snapshot: Arc::new(snapshot),
++            snapshot: Arc::new(ReadSnapshot::new(snapshot)),
+             reads: BTreeMap::new(),
+             mutation_reads: BTreeMap::new(),
+             writes: BTreeMap::new(),
+@@ -883,9 +883,35 @@ struct ObservedRange {
+     rows: Vec<Pair>,
+ }
+ 
++type SnapshotTable = ReadOnlyTable<&'static [u8], &'static [u8]>;
++
++struct ReadSnapshot {
++    table: OnceLock<SnapshotTable>,
++    transaction: ReadTransaction,
++}
++
++impl ReadSnapshot {
++    fn new(transaction: ReadTransaction) -> Self {
++        Self {
++            table: OnceLock::new(),
++            transaction,
++        }
++    }
++
++    fn table(&self) -> Result<&SnapshotTable> {
++        if let Some(table) = self.table.get() {
++            return Ok(table);
++        }
++        // Both objects retain the same immutable engine transaction. A
++        // concurrent first lookup can open another handle to the same root.
++        let opened = self.transaction.open_table(TABLE).map_err(storage_error)?;
++        Ok(self.table.get_or_init(|| opened))
++    }
++}
++
+ pub(crate) struct Transaction {
+     backend: Backend,
+-    snapshot: Arc<ReadTransaction>,
++    snapshot: Arc<ReadSnapshot>,
+     reads: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+     mutation_reads: BTreeMap<Vec<u8>, Option<(usize, [u8; 32])>>,
+     writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+@@ -978,7 +1004,7 @@ impl Transaction {
+         let owned_key = key.to_vec();
+         let snapshot = self.snapshot.clone();
+         let value = execute_read(move || {
+-            let table = snapshot.open_table(TABLE).map_err(storage_error)?;
++            let table = snapshot.table()?;
+             let value = table.get(owned_key.as_slice()).map_err(storage_error)?;
+             value.map(|value| bounded_copy(value.value())).transpose()
+         })
+@@ -1060,7 +1086,7 @@ impl Transaction {
+         let snapshot = self.snapshot.clone();
+         let owned_key = key.to_vec();
+         let observed = execute_read(move || {
+-            let table = snapshot.open_table(TABLE).map_err(storage_error)?;
++            let table = snapshot.table()?;
+             let value = table.get(owned_key.as_slice()).map_err(storage_error)?;
+             Ok::<_, Error>(value.map(|value| fingerprint(value.value())))
+         })
+@@ -1084,7 +1110,7 @@ impl Transaction {
+             let snapshot = self.snapshot.clone();
+             let keys = keys.to_vec();
+             return execute_read(move || {
+-                let table = snapshot.open_table(TABLE).map_err(storage_error)?;
++                let table = snapshot.table()?;
+                 let mut total = 0usize;
+                 let mut result = Vec::with_capacity(keys.len());
+                 for key in keys {
+@@ -1109,7 +1135,7 @@ impl Transaction {
+         if !missing.is_empty() {
+             let snapshot = self.snapshot.clone();
+             let loaded = execute_read(move || {
+-                let table = snapshot.open_table(TABLE).map_err(storage_error)?;
++                let table = snapshot.table()?;
+                 let mut total = 0usize;
+                 let mut loaded = Vec::with_capacity(missing.len());
+                 for key in missing {
+@@ -1168,8 +1194,8 @@ impl Transaction {
+         let owned_end = end.to_vec();
+         let snapshot = self.snapshot.clone();
+         let rows = execute_read(move || {
+-            let table = snapshot.open_table(TABLE).map_err(storage_error)?;
+-            scan_table(&table, &owned_start, &owned_end, fetch_limit)
++            let table = snapshot.table()?;
++            scan_table(table, &owned_start, &owned_end, fetch_limit)
+         })
+         .await?;
+         if self.read_only {
+@@ -1395,7 +1421,7 @@ fn reserved_worker(
+     handles: Arc<DatabaseHandles>,
+     state: Arc<Mutex<ReservationState>>,
+     commands: mpsc::Receiver<ReservationCommand>,
+-    ready: oneshot::Sender<Result<Arc<ReadTransaction>>>,
++    ready: oneshot::Sender<Result<Arc<ReadSnapshot>>>,
+     lock_timeout: Duration,
+ ) {
+     let started = Instant::now();
+@@ -1432,7 +1458,9 @@ fn reserved_worker(
+             .set_durability(Durability::Immediate)
+             .map_err(storage_error)?;
+         // The snapshot is taken after acquiring the writer, never before a peer's commit.
+-        let snapshot = Arc::new(database.begin_read().map_err(storage_error)?);
++        let snapshot = Arc::new(ReadSnapshot::new(
++            database.begin_read().map_err(storage_error)?,
++        ));
+         Ok((transaction, snapshot))
+     });
+     let (transaction, snapshot) = match prepared {
+@@ -1770,7 +1798,7 @@ mod read_snapshot_tests {
+                 entered.send(()).unwrap();
+                 released.recv().unwrap();
+                 let result = (|| {
+-                    let table = snapshot.open_table(TABLE).map_err(storage_error)?;
++                    let table = snapshot.table()?;
+                     table
+                         .get(worker_key.as_slice())
+                         .map_err(storage_error)?

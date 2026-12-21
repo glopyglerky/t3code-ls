@@ -1,0 +1,622 @@
+diff --git a/apps/desktop/src/wsl/DesktopWslEnvironment.test.ts b/apps/desktop/src/wsl/DesktopWslEnvironment.test.ts
+index a563b6a4ee3a78df26aa3e061816298a3fb27b86..470091f334fb7b320fa25f2cee6726a11f718b0e 100644
+--- a/apps/desktop/src/wsl/DesktopWslEnvironment.test.ts
++++ b/apps/desktop/src/wsl/DesktopWslEnvironment.test.ts
+@@ -555,8 +555,40 @@ describe("parseResolvedPath", () => {
+ 
+ // Path.layer joins with POSIX separators here, so the test windir is a POSIX path.
+ const WSL_EXE = "/windows/System32/wsl.exe";
++const STORE_SERVICE = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WSLService";
++const INBOX_SERVICE = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\LxssManager";
++
++const registrySpawner = (keys: ReadonlyArray<string>) =>
++  ChildProcessSpawner.make((command) =>
++    Effect.succeed(
++      ChildProcessSpawner.makeHandle({
++        pid: ChildProcessSpawner.ProcessId(1),
++        stdout: Stream.empty,
++        stderr: Stream.empty,
++        all: Stream.empty,
++        exitCode: Effect.succeed(
++          ChildProcessSpawner.ExitCode(
++            command._tag === "StandardCommand" &&
++              command.command === "reg.exe" &&
++              keys.some((key) => command.args.includes(key))
++              ? 0
++              : 1,
++          ),
++        ),
++        isRunning: Effect.succeed(false),
++        kill: () => Effect.void,
++        stdin: Sink.drain,
++        getInputFd: () => Sink.drain,
++        getOutputFd: () => Stream.empty,
++        unref: Effect.succeed(Effect.void),
++      }),
++    ),
++  );
+ 
+-const isAvailable = (policy?: Parameters<typeof DesktopManagedPolicy.layerTest>[0]) =>
++const isAvailable = (
++  policy?: Parameters<typeof DesktopManagedPolicy.layerTest>[0],
++  serviceKeys: ReadonlyArray<string> = [STORE_SERVICE],
++) =>
+   makeIsAvailable("win32", "/windows").pipe(
+     Effect.provide(
+       Layer.mergeAll(
+@@ -565,9 +597,17 @@ const isAvailable = (policy?: Parameters<typeof DesktopManagedPolicy.layerTest>[
+         DesktopManagedPolicy.layerTest(policy),
+       ),
+     ),
++    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, registrySpawner(serviceKeys)),
+   );
+ 
+ describe("makeIsAvailable", () => {
++  it.effect("needs a registered WSL service, not just the System32 install stub", () =>
++    Effect.gen(function* () {
++      assert.isFalse(yield* isAvailable(undefined, []));
++      assert.isTrue(yield* isAvailable(undefined, [INBOX_SERVICE]));
++    }),
++  );
++
+   it.effect("turns WSL off on a machine with a managed policy, even an invalid one", () =>
+     Effect.gen(function* () {
+       assert.isTrue(yield* isAvailable());
+diff --git a/apps/desktop/src/wsl/DesktopWslEnvironment.ts b/apps/desktop/src/wsl/DesktopWslEnvironment.ts
+index f1d2fccde537bdad4c01f0225bc71cbfc6f26cba..9d9540a65dc7d70caa55ee15fa3e88d8d2db30e2 100644
+--- a/apps/desktop/src/wsl/DesktopWslEnvironment.ts
++++ b/apps/desktop/src/wsl/DesktopWslEnvironment.ts
+@@ -1119,13 +1119,50 @@ const getUserHomeImpl = (
+     Effect.orElseSucceed(() => Option.none<string>()),
+   );
+ 
++// Store/MSI WSL registers WSLService and inbox WSL registers LxssManager; either key means installed.
++const WSL_SERVICE_KEYS = [
++  "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WSLService",
++  "HKLM\\SYSTEM\\CurrentControlSet\\Services\\LxssManager",
++] as const;
++const SERVICE_QUERY_TIMEOUT = Duration.seconds(5);
++
++const wslServiceRegistered = Effect.scoped(
++  Effect.gen(function* () {
++    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
++    const registered = yield* Effect.forEach(
++      WSL_SERVICE_KEYS,
++      (key) =>
++        spawner
++          .spawn(
++            ChildProcess.make("reg.exe", ["query", key], {
++              stdin: "ignore",
++              stdout: "ignore",
++              stderr: "ignore",
++              killSignal: "SIGTERM",
++              forceKillAfter: PROCESS_TERMINATE_GRACE,
++            }),
++          )
++          .pipe(Effect.flatMap((handle) => handle.exitCode)),
++      { concurrency: "unbounded" },
++    );
++    return registered.some((exitCode) => (exitCode as unknown as number) === 0);
++  }),
++).pipe(
++  Effect.timeoutOption(SERVICE_QUERY_TIMEOUT),
++  Effect.map(Option.getOrElse(() => false)),
++  Effect.orElseSucceed(() => false),
++);
++
+ export const makeIsAvailable = Effect.fn("DesktopWslEnvironment.makeIsAvailable")(function* (
+   platform: NodeJS.Platform,
+   windir: string,
+ ): Effect.fn.Return<
+   boolean,
+   never,
+-  FileSystem.FileSystem | Path.Path | DesktopManagedPolicy.DesktopManagedPolicy
++  | FileSystem.FileSystem
++  | Path.Path
++  | DesktopManagedPolicy.DesktopManagedPolicy
++  | ChildProcessSpawner.ChildProcessSpawner
+ > {
+   if (platform !== "win32") return false;
+   const path = yield* Path.Path;
+@@ -1134,6 +1171,8 @@ export const makeIsAvailable = Effect.fn("DesktopWslEnvironment.makeIsAvailable"
+   if (!(yield* fileSystem.exists(wslExePath).pipe(Effect.orElseSucceed(() => false)))) {
+     return false;
+   }
++  // System32\wsl.exe is also an install stub on Windows without WSL, so check for its service.
++  if (!(yield* wslServiceRegistered)) return false;
+   // A server in WSL reads Linux's policy, never this machine's, so a managed machine runs none.
+   return yield* (yield* DesktopManagedPolicy.DesktopManagedPolicy).read.pipe(
+     Effect.map((found) => found === undefined),
+@@ -1245,6 +1284,7 @@ export const layer = Layer.effect(
+     // Cache availability so synchronous IPC bootstrap can read it without yielding to filesystem I/O.
+     const wslAvailable = yield* makeIsAvailable(environment.platform, windir).pipe(
+       Effect.provideService(FileSystem.FileSystem, fileSystem),
++      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+       Effect.provideService(Path.Path, environment.path),
+       Effect.provideService(
+         DesktopManagedPolicy.DesktopManagedPolicy,
+diff --git a/apps/server/src/cli/thread.ts b/apps/server/src/cli/thread.ts
+index 09ee65c32172b4038460c32f99fef3f44ec7ad98..48d62fb4575b77b9aec8e1090aac1ed427037606 100644
+--- a/apps/server/src/cli/thread.ts
++++ b/apps/server/src/cli/thread.ts
+@@ -1024,7 +1024,12 @@ const threadShowCommand = Command.make("show", {
+           const messages = yield* Effect.forEach(latest, (item) =>
+             readFullText(tools, threadId, item).pipe(
+               Effect.map((text) => ({
+-                role: item.type === "user_message" ? "user" : "assistant",
++                role:
++                  item.type === "assistant_message"
++                    ? "assistant"
++                    : item.createdBy === "system"
++                      ? "system"
++                      : "user",
+                 runId: item.runId,
+                 text,
+               })),
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.activity.test.ts b/apps/server/src/mcp/OrchestratorMcpService.activity.test.ts
+index a0953eb509e5f9bdb9e23c2537145463af7a5191..cbe4be1e4b42fcb0c803bec87e8ec6567ee67cf6 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.activity.test.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.activity.test.ts
+@@ -1,5 +1,6 @@
+ import {
+   EnvironmentId,
++  MessageId,
+   NodeId,
+   type OrchestratorMcpThreadReadResult,
+   type OrchestrationV2ThreadProjection,
+@@ -431,6 +432,134 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
+   }).pipe(Effect.provide(layer), Effect.runPromise);
+ });
+ 
++it("readThread does not attribute the /compact T3 Code sends before a stale send to the user", async () => {
++  const compactRunId = RunId.make("run-mcp-compact-on-return");
++  const sendRunId = RunId.make("run-mcp-held-send");
++  const compactMessageId = MessageId.make("message-mcp-compact-on-return");
++  const sendMessageId = MessageId.make("message-mcp-held-send");
++  const projection = {
++    thread: baseThread({
++      threadId: parentThreadId,
++      title: "Parent",
++      instanceId: parentInstanceId,
++      model: "gpt-5.4",
++    }),
++    runs: [
++      makeRun({ id: compactRunId, ordinal: 1, status: "completed" }),
++      makeRun({ id: sendRunId, ordinal: 2, status: "completed" }),
++    ],
++    visibleTurnItems: [],
++    providerTurns: [],
++    runtimeRequests: [],
++    messages: [
++      {
++        id: compactMessageId,
++        threadId: parentThreadId,
++        runId: compactRunId,
++        role: "user",
++        text: "/compact",
++        attachments: [],
++        createdBy: "user",
++        creationSource: "web",
++        idleCompaction: "onReturn",
++      },
++      {
++        id: sendMessageId,
++        threadId: parentThreadId,
++        runId: sendRunId,
++        role: "user",
++        text: "use webgpu",
++        attachments: [],
++        createdBy: "user",
++        creationSource: "web",
++      },
++    ],
++    contextTransfers: [],
++    subagents: [],
++    updatedAt: now,
++  } as unknown as OrchestrationV2ThreadProjection;
++  const userRow = (position: number, runId: RunId, messageId: MessageId, text: string) => ({
++    position,
++    visibility: "visible",
++    sourceThreadId: parentThreadId,
++    sourceItemId: TurnItemId.make(`turn-item-mcp-user-${position}`),
++    item: {
++      type: "user_message",
++      runId,
++      messageId,
++      status: "completed",
++      title: null,
++      text,
++      attachments: [],
++      updatedAt: now,
++    },
++  });
++  const rows = [
++    userRow(0, compactRunId, compactMessageId, "/compact"),
++    {
++      position: 1,
++      visibility: "visible",
++      sourceThreadId: parentThreadId,
++      sourceItemId: TurnItemId.make("turn-item-mcp-compaction"),
++      item: {
++        type: "compaction",
++        runId: compactRunId,
++        status: "completed",
++        title: null,
++        summary: "Context compacted",
++        updatedAt: now,
++      },
++    },
++    userRow(2, sendRunId, sendMessageId, "use webgpu"),
++  ];
++
++  const layer = layerOrchestratorService.pipe(
++    Layer.provide(
++      Layer.mergeAll(
++        Layer.mock(ThreadManagementService.ThreadManagementService)({
++          getTimelinePage: () =>
++            Effect.succeed({
++              items: rows as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
++              totalItems: rows.length,
++              hasMore: false,
++              hasEarlier: false,
++            }),
++          getThreadRecords: () => Effect.succeed(projection),
++          getProjectThreadRecords: () => Effect.succeed(projection),
++          getRunCount: () => Effect.succeed(projection.runs.length),
++          getThreadShell: () =>
++            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
++        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
++        ServerSettings.layerTest(),
++        Layer.mock(ProviderRegistry.ProviderRegistry)({
++          getProviders: Effect.succeed([]),
++        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
++        Layer.mock(ProjectService.ProjectService)({}),
++        Layer.mock(SecretRequests.SecretRequests)({}),
++        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
++        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
++          list: () => Effect.succeed({ tasks: [] }),
++        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
++        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
++          list: () => Effect.succeed([]),
++        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
++        NodeCrypto.layer,
++      ),
++    ),
++  );
++
++  await Effect.gen(function* () {
++    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
++    for (const view of ["activity", "messages"] as const) {
++      const result = yield* service.readThread(makeScope(), { threadId: parentThreadId, view });
++      const fromUser = result.items.filter(
++        (item) => item.type === "user_message" && item.createdBy === "user",
++      );
++      expect(fromUser.map((item) => item.text)).toEqual(["use webgpu"]);
++    }
++  }).pipe(Effect.provide(layer), Effect.runPromise);
++});
++
+ it("readThread returns the newest items that fit the response budget", async () => {
+   const projection = {
+     thread: baseThread({
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index f9ad32a6e1d3e1834f5f5bde2fd517331fd36bb9..156555c74d6957926a20ff01865b0a49a1448139 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -1,6 +1,7 @@
+ import {
+   CommandId,
+   type RunId,
++  idleCompactionOf,
+   isProviderAvailable,
+   MessageId,
+   type ModelSelection,
+@@ -1228,7 +1229,8 @@ function timelineItem(input: {
+     ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
+     runId: input.row.item.runId,
+     messageId,
+-    createdBy: message?.createdBy ?? null,
++    createdBy:
++      message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
+     creationSource: message?.creationSource ?? null,
+     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+     type: input.row.item.type,
+diff --git a/apps/server/src/socketHeartbeat.test.ts b/apps/server/src/socketHeartbeat.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2cb002bbf88622fc538d13e80fbc1c8401f4cae2
+--- /dev/null
++++ b/apps/server/src/socketHeartbeat.test.ts
+@@ -0,0 +1,39 @@
++import { assert, describe, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Scope from "effect/Scope";
++import * as Socket from "effect/socket/Socket";
++import * as TestClock from "effect/testing/TestClock";
++
++import {
++  SOCKET_HEARTBEAT_FRAME,
++  SOCKET_HEARTBEAT_INTERVAL,
++  withSocketHeartbeat,
++} from "./socketHeartbeat.ts";
++
++describe("withSocketHeartbeat", () => {
++  it.effect("writes a heartbeat each interval until the writer's scope closes", () =>
++    Effect.gen(function* () {
++      const written: Array<string | Uint8Array | Socket.CloseEvent> = [];
++      const socket = withSocketHeartbeat(
++        Socket.make({
++          reader: Effect.never,
++          writer: Effect.succeed({
++            write: (chunk) => Effect.sync(() => void written.push(chunk)),
++            writeAll: (chunks) => Effect.sync(() => void written.push(...chunks)),
++          }),
++        }),
++      );
++      const scope = yield* Scope.make();
++      yield* Scope.provide(socket.writer, scope);
++
++      yield* TestClock.adjust(SOCKET_HEARTBEAT_INTERVAL);
++      yield* TestClock.adjust(SOCKET_HEARTBEAT_INTERVAL);
++      assert.deepStrictEqual(written, [SOCKET_HEARTBEAT_FRAME, SOCKET_HEARTBEAT_FRAME]);
++
++      yield* Scope.close(scope, Exit.void);
++      yield* TestClock.adjust(SOCKET_HEARTBEAT_INTERVAL);
++      assert.strictEqual(written.length, 2);
++    }),
++  );
++});
+diff --git a/apps/server/src/socketHeartbeat.ts b/apps/server/src/socketHeartbeat.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ffd9c9cf785c96049d13d88918dc57b42071b92
+--- /dev/null
++++ b/apps/server/src/socketHeartbeat.ts
+@@ -0,0 +1,27 @@
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Socket from "effect/socket/Socket";
++
++// Reverse proxies close a socket after 60 seconds without upstream bytes
++// (nginx proxy_read_timeout, AWS ALB), and a suspended client stops pinging.
++export const SOCKET_HEARTBEAT_INTERVAL = Duration.seconds(20);
++
++// RPC clients count any decoded frame as liveness and ignore unsolicited pongs.
++export const SOCKET_HEARTBEAT_FRAME = '{"_tag":"Pong"}';
++
++/** Server side: writes a heartbeat frame on an interval for as long as the writer is open. */
++export function withSocketHeartbeat(socket: Socket.Socket): Socket.Socket {
++  return Socket.make({
++    reader: socket.reader,
++    writer: Effect.tap(socket.writer, (writer) =>
++      writer
++        .write(SOCKET_HEARTBEAT_FRAME)
++        .pipe(
++          Effect.delay(SOCKET_HEARTBEAT_INTERVAL),
++          Effect.forever,
++          Effect.ignore,
++          Effect.forkScoped,
++        ),
++    ),
++  });
++}
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index 88a03891a5c4150bc970d17d27626928c55919a0..46e99e9a8daaf4192ecaf02b8135f97961d0cd5a 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -205,6 +205,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
+ import * as TerminalManager from "./terminal/Manager.ts";
+ import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
+ import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
++import { withSocketHeartbeat } from "./socketHeartbeat.ts";
+ import * as ServerBrowser from "./preview/ServerBrowser.ts";
+ import * as DeviceService from "./device/DeviceService.ts";
+ import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
+@@ -3838,20 +3839,21 @@ export const layer = Layer.unwrap(
+             ),
+           ),
+         );
+-        const framedRpcWebSocketHttpEffect = url.value.searchParams.has(
+-          SOCKET_FRAME_PARTS_QUERY_PARAM,
+-        )
+-          ? rpcWebSocketHttpEffect.pipe(
+-              Effect.provideService(
+-                HttpServerRequest.HttpServerRequest,
+-                // The RPC server upgrades the request itself, so its socket is
+-                // wrapped through the request it reads.
+-                Object.create(request, {
+-                  upgrade: { value: Effect.map(request.upgrade, splitLargeSocketFrames) },
+-                }),
+-              ),
+-            )
+-          : rpcWebSocketHttpEffect;
++        const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
++        const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
++          Effect.provideService(
++            HttpServerRequest.HttpServerRequest,
++            // The RPC server upgrades the request itself, so its socket is
++            // wrapped through the request it reads.
++            Object.create(request, {
++              upgrade: {
++                value: Effect.map(request.upgrade, (socket) =>
++                  withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket),
++                ),
++              },
++            }),
++          ),
++        );
+         return yield* Effect.acquireUseRelease(
+           sessions.markConnected(session.sessionId),
+           () =>
+diff --git a/port-map.json b/port-map.json
+index d058852117f798c0038d44a7c1c47ab178b98109..55f881205160aa3869ba243c40196aa745a24250 100644
+--- a/port-map.json
++++ b/port-map.json
+@@ -1,7 +1,7 @@
+ {
+   "schema_version": 1,
+   "recovery_commit": "d29a94f3a175eac1f26c548023fedd8695cedfaf",
+-  "integrated_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++  "integrated_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+   "source_history": [
+     "521ac7c218b3faa74281fb72fc36ce74a0951fb3",
+     "822671581383a357c5dc8d3ea9984b408c3e03c6",
+@@ -66,7 +66,8 @@
+     "f10e1eb3825a773cf702569d2258edfdbc8b77dc",
+     "2251de4d2e61f921b90fb7bfdabef8b1a34d8803",
+     "2c4310eb061373bb1c6ccefe6dafd0500ee8f5e3",
+-    "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1"
++    "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++    "cc4bb17955287e5a7ad2a64b05f491879ee888fa"
+   ],
+   "upstream_removals": [
+     {
+@@ -1127,7 +1128,7 @@
+       "id": "command-and-dispatch-policy",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/orchestration-v2",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/orchestration-v2/CommandPolicy.ts",
+@@ -1176,7 +1177,7 @@
+       "id": "project-commands",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/project",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/orchestration-v2/ProjectCommands.ts",
+@@ -1228,7 +1229,7 @@
+       "id": "guest-share-decisions",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/guest",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/orchestration-v2/GuestShareDecider.ts",
+@@ -1285,7 +1286,7 @@
+       "id": "provider-recovery",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/orchestration-v2",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "packages/provider-core/src/server/subagentProjection.ts",
+@@ -1337,7 +1338,7 @@
+       "id": "provider-maintenance",
+       "state": "integrated",
+       "domain_owner": "packages/provider-core/src/server",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "packages/provider-core/src/server/maintenanceResolver.ts",
+@@ -1390,7 +1391,7 @@
+       "id": "codex-structured-generation",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/textGeneration",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/provider/codexLaunchArgs.ts",
+@@ -1449,7 +1450,7 @@
+       "id": "codex-process-runtime",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/provider",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/provider/CodexProvider.ts",
+@@ -1507,7 +1508,7 @@
+       "id": "redb-persistence",
+       "state": "integrated",
+       "domain_owner": "apps/server/src/persistence",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/integration/transferBudgetV2.integration.test.ts",
+@@ -1739,7 +1740,7 @@
+         },
+         {
+           "path": "apps/server/src/ws.ts",
+-          "blob": "ddd07fcfad656f7c55f0e2d65d9b62325df4b926"
++          "blob": "d1db4372ab8717788b888ba9fba6551202c582a6"
+         },
+         {
+           "path": "packages/shared/package.json",
+@@ -2247,11 +2248,11 @@
+       "id": "iroh-transport",
+       "state": "candidate",
+       "domain_owner": "infra/relay",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "apps/server/src/ws.ts",
+-          "blob": "ddd07fcfad656f7c55f0e2d65d9b62325df4b926"
++          "blob": "d1db4372ab8717788b888ba9fba6551202c582a6"
+         },
+         {
+           "path": "packages/client-runtime/src/connection/supervisor.ts",
+@@ -2349,7 +2350,7 @@
+       "id": "native-api-component",
+       "state": "candidate",
+       "domain_owner": "apps/server",
+-      "reviewed_upstream_commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
++      "reviewed_upstream_commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
+       "upstream_sources": [
+         {
+           "path": "packages/contracts/src/orchestrationV2.ts",
+@@ -2357,7 +2358,7 @@
+         },
+         {
+           "path": "apps/server/src/ws.ts",
+-          "blob": "ddd07fcfad656f7c55f0e2d65d9b62325df4b926"
++          "blob": "d1db4372ab8717788b888ba9fba6551202c582a6"
+         }
+       ],
+       "rust_paths": [
+diff --git a/upstream.lock.json b/upstream.lock.json
+index 98cdcaf23e1f5828cf47a78682d87767f50ebb69..6e058b3ccfa13925d879a2b5b51c2538482b606a 100644
+--- a/upstream.lock.json
++++ b/upstream.lock.json
+@@ -4,9 +4,9 @@
+     "repository": "pingdotgg/t3code",
+     "channel": "default-branch",
+     "branch": "main",
+-    "source_url": "https://github.com/pingdotgg/t3code/commit/344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
+-    "commit": "344de5fe8e70e9eeaacaedc34e7aa5e2a29287d1",
+-    "root_tree": "cba3cb46b04f56bd43452449c13ae399752a369b"
++    "source_url": "https://github.com/pingdotgg/t3code/commit/cc4bb17955287e5a7ad2a64b05f491879ee888fa",
++    "commit": "cc4bb17955287e5a7ad2a64b05f491879ee888fa",
++    "root_tree": "5f4ade8aef2e73f2f5d2472692c36cc2157ee6fd"
+   },
+   "qualification": {
+     "status": "unqualified",
+@@ -18,8 +18,8 @@
+   "source_surfaces": {
+     "server": {
+       "path_prefixes": ["apps/server/"],
+-      "entries": 1764,
+-      "inventory_sha256": "d8761fd28b363be5928cfc38183aec94c21360d12f283245e0f6c88f7ac4fa70"
++      "entries": 1766,
++      "inventory_sha256": "703b01f8e29a00123cb4f0fe15defce95f518bb3e76a5f260d1b5923aa2484c1"
+     },
+     "contracts": {
+       "path_prefixes": ["packages/contracts/"],
+@@ -39,7 +39,7 @@
+     "desktop": {
+       "path_prefixes": ["apps/desktop/"],
+       "entries": 332,
+-      "inventory_sha256": "823a8f74504829d3e0bfe599fd6f09a1be435fea4844ea0baf2ccd803f94f098"
++      "inventory_sha256": "1936cee8e4d01b1744049df89989856575542d666c93ed31f67477c00c03fb7e"
+     },
+     "mobile": {
+       "path_prefixes": ["apps/mobile/"],

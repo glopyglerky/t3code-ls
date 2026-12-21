@@ -1,0 +1,52 @@
+diff --git a/apps/server/src/persistence/redb_import.rs b/apps/server/src/persistence/redb_import.rs
+index 21984f49e09e9b07c8b008739cfd030c2f128dee..47ea20738dabb904a1712aba97027af092ea2ce5 100644
+--- a/apps/server/src/persistence/redb_import.rs
++++ b/apps/server/src/persistence/redb_import.rs
+@@ -347,7 +347,7 @@ impl Store {
+                         let ordered_rowid = !((rowid as u64) ^ (1 << 63));
+                         let posting = encode(&json!({"term":term,"rowid":rowid.to_string(),"offset":offset}))?;
+                         let original = metadata_key(&generation, &format!("search-posting/{term_key}/{ordered_rowid:016x}/{offset:016x}"));
+-                        if survivor {
++                        let (posting_key, membership_index) = if survivor {
+                             if !survivor_source_flushed {
+                                 // Original postings precede every survivor in the
+                                 // validated stream. Prove each survivor is actual
+@@ -358,27 +358,20 @@ impl Store {
+                             if self.db.read(&original).await?.as_deref() != Some(posting.as_slice()) {
+                                 return Err(invalid("search survivor is not an exact original posting"));
+                             }
+-                            stage.push(
+-                                self,
++                            (
+                                 metadata_key(&generation, &format!("search-survivor-posting/{term_key}/{ordered_rowid:016x}/{offset:016x}")),
+-                                posting.clone(),
+-                            ).await?;
+-                            stage.push(
+-                                self,
+-                                metadata_key(&generation, &format!("search-survivor-document/{ordered_rowid:016x}/{term_key}/{offset:016x}")),
+-                                posting,
+-                            ).await?;
+-                            continue;
+-                        }
+-                        stage.push(
+-                            self,
+-                            original,
+-                            posting.clone(),
+-                        ).await?;
++                                "search-survivor-document",
++                            )
++                        } else {
++                            (original, "search-document")
++                        };
++                        stage.push(self, posting_key, posting).await?;
++                        // Readers use this prefix only to test membership. The
++                        // term index still preserves every validated position.
+                         stage.push(
+                             self,
+-                            metadata_key(&generation, &format!("search-document/{ordered_rowid:016x}/{term_key}/{offset:016x}")),
+-                            posting,
++                            metadata_key(&generation, &format!("{membership_index}/{ordered_rowid:016x}/present")),
++                            b"true".to_vec(),
+                         ).await?;
+                     }
+                     "search_current_document" => {

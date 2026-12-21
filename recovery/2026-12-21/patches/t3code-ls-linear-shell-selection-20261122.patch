@@ -1,0 +1,111 @@
+diff --git a/apps/server/src/persistence/redb_projection_shell.rs b/apps/server/src/persistence/redb_projection_shell.rs
+index 312e4317cd7809dcd76f11f5ad1fe39789940da2..4c97db60ce5ad247d0650a5ef00ea48749145354 100644
+--- a/apps/server/src/persistence/redb_projection_shell.rs
++++ b/apps/server/src/persistence/redb_projection_shell.rs
+@@ -488,27 +488,24 @@ fn failure<'a>(data: &'a ThreadData, run: Option<&Meta>) -> Result<Option<&'a Me
+     let Some(run) = run else {
+         return Ok(None);
+     };
+-    let mut matches = Vec::new();
++    let mut latest = None;
+     for item in &data.items {
+         if item.col("run_id") == run.col("run_id")
+             && item.col("type") == Some("error")
+             && item.col("status") == Some("failed")
+             && item.col("node_id") == run.pstr("rootNodeId")
+         {
+-            matches.push((
++            let key = (
+                 item.col("updated_at"),
+                 item.number("ordinal")?,
+                 item.col("turn_item_id"),
+-                item,
+-            ));
++            );
++            if latest.as_ref().is_none_or(|(previous, _)| key > *previous) {
++                latest = Some((key, item));
++            }
+         }
+     }
+-    matches.sort_by(|a, b| {
+-        b.0.cmp(&a.0)
+-            .then_with(|| b.1.cmp(&a.1))
+-            .then_with(|| b.2.cmp(&a.2))
+-    });
+-    Ok(matches.first().map(|row| row.3))
++    Ok(latest.map(|(_, item)| item))
+ }
+ fn opt_col(row: Option<&Meta>, name: &str) -> Value {
+     row.and_then(|row| row.col(name))
+@@ -644,42 +641,46 @@ async fn shell_thread(
+         .iter()
+         .filter(presentable)
+         .find(|run| active(run.col("status"), true));
+-    let mut executed = Vec::new();
++    let mut most_recent_execution = None;
+     for run in &data.runs {
+         if run.col("status") != Some("queued")
+             && !(run.col("status") == Some("cancelled") && run.p("startedAt").is_null())
+         {
+-            executed.push((
+-                run.col("completed_at").is_none(),
+-                run.col("completed_at"),
++            let completed_at = run.col("completed_at");
++            let key = (
++                completed_at.is_none(),
++                completed_at,
+                 run.number("ordinal")?,
+                 run.col("run_id"),
+-                run,
+-            ));
++            );
++            if most_recent_execution
++                .as_ref()
++                .is_none_or(|(previous, _)| key > *previous)
++            {
++                most_recent_execution = Some((key, run));
++            }
+         }
+     }
+-    executed.sort_by(|a, b| {
+-        b.0.cmp(&a.0)
+-            .then_with(|| b.1.cmp(&a.1))
+-            .then_with(|| b.2.cmp(&a.2))
+-            .then_with(|| b.3.cmp(&a.3))
+-    });
+-    let blocked = executed
+-        .first()
+-        .map(|row| row.4)
+-        .filter(|row| row.col("status") == Some("failed"));
+-    let mut sessions = Vec::new();
++    let blocked = most_recent_execution
++        .map(|(_, run)| run)
++        .filter(|run| run.col("status") == Some("failed"));
++    let mut latest_session: Option<Meta> = None;
+     for binding in related(session, BINDINGS, "thread_id", &id).await? {
+-        if let Some(session_id) = binding.col("provider_session_id") {
+-            if let Some(row) = point(session, SESSIONS, session_id).await? {
+-                if row.col("provider_instance_id") == thread.col("provider_instance_id") {
+-                    sessions.push(row);
+-                }
+-            }
++        if let Some(session_id) = binding.col("provider_session_id")
++            && let Some(row) = point(session, SESSIONS, session_id).await?
++            && row.col("provider_instance_id") == thread.col("provider_instance_id")
++            && latest_session.as_ref().is_none_or(|previous| {
++                (row.col("updated_at"), row.col("provider_session_id"))
++                    > (
++                        previous.col("updated_at"),
++                        previous.col("provider_session_id"),
++                    )
++            })
++        {
++            latest_session = Some(row);
+         }
+     }
+-    sort_updated(&mut sessions, "provider_session_id", true);
+-    let last_error = match sessions.first() {
++    let last_error = match latest_session.as_ref() {
+         Some(row) => serde_json::from_str::<Value>(&full(session, SESSIONS, row).await?)
+             .map_err(|_| Error::IncompatibleStore)?
+             .get("lastError")

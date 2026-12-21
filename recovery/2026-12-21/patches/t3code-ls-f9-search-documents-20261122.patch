@@ -1,0 +1,171 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index 9e1573a84560edc3d6e86867f21fa4f250b16242..91f76423fe54b6aa7bbee8959a5fdf436a32d4ae 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -783,20 +783,61 @@ async fn bucket_next_document(
+     }
+ }
+ 
+-async fn next_document(
+-    tx: &mut Transaction,
+-    catalog: &ApplicationCatalog,
+-    term: &str,
+-    maximum: i64,
+-) -> Result<Option<i64>> {
+-    Ok([
+-        legacy_next_document(tx, catalog, term, maximum).await?,
+-        direct_next_document(tx, catalog, term, maximum).await?,
+-        bucket_next_document(tx, catalog, term, maximum).await?,
+-    ]
+-    .into_iter()
+-    .flatten()
+-    .max())
++#[derive(Default)]
++struct PostingCursor {
++    searched: Option<(i64, Option<i64>)>,
++}
++
++impl PostingCursor {
++    async fn seek(
++        &mut self,
++        maximum: i64,
++        fetch: impl std::future::Future<Output = Result<Option<i64>>>,
++    ) -> Result<Option<i64>> {
++        // The previous seek validated the gap above its first hit. Within the
++        // same snapshot, seeking inside that gap must give the same result.
++        if let Some((upper_bound, hit)) = self.searched
++            && maximum <= upper_bound
++            && hit.is_none_or(|rowid| rowid <= maximum)
++        {
++            return Ok(hit);
++        }
++        let hit = fetch.await?;
++        self.searched = Some((maximum, hit));
++        Ok(hit)
++    }
++}
++
++#[derive(Default)]
++struct PostingStreams {
++    legacy: PostingCursor,
++    direct: PostingCursor,
++    bucket: PostingCursor,
++}
++
++impl PostingStreams {
++    async fn next_document(
++        &mut self,
++        tx: &mut Transaction,
++        catalog: &ApplicationCatalog,
++        term: &str,
++        maximum: i64,
++    ) -> Result<Option<i64>> {
++        Ok([
++            self.legacy
++                .seek(maximum, legacy_next_document(tx, catalog, term, maximum))
++                .await?,
++            self.direct
++                .seek(maximum, direct_next_document(tx, catalog, term, maximum))
++                .await?,
++            self.bucket
++                .seek(maximum, bucket_next_document(tx, catalog, term, maximum))
++                .await?,
++        ]
++        .into_iter()
++        .flatten()
++        .max())
++    }
+ }
+ 
+ async fn positions(
+@@ -804,9 +845,10 @@ async fn positions(
+     catalog: &ApplicationCatalog,
+     term: &str,
+     rowid: i64,
++    document: Option<&LiveDocument>,
+ ) -> Result<Positions> {
+     let mut survivor = false;
+-    if let Some(document) = live_document(tx, catalog, rowid).await? {
++    if let Some(document) = document {
+         if document
+             .terms
+             .binary_search_by(|candidate| candidate.as_str().cmp(term))
+@@ -902,12 +944,16 @@ async fn matching_documents(
+     if terms.is_empty() {
+         return Ok(Vec::new());
+     }
++    let mut streams = terms
++        .iter()
++        .map(|term| (*term, PostingStreams::default()))
++        .collect::<Vec<_>>();
+     let mut maximum = i64::MAX;
+     let mut result = Vec::new();
+     loop {
+         let mut aligned = true;
+-        for term in &terms {
+-            let Some(found) = next_document(tx, catalog, term, maximum).await? else {
++        for (term, streams) in &mut streams {
++            let Some(found) = streams.next_document(tx, catalog, term, maximum).await? else {
+                 return Ok(result);
+             };
+             if found != maximum {
+@@ -918,9 +964,11 @@ async fn matching_documents(
+         if !aligned {
+             continue;
+         }
++        let document = live_document(tx, catalog, maximum).await?;
+         let mut indexed = BTreeMap::new();
+         for term in &terms {
+-            indexed.insert(*term, positions(tx, catalog, term, maximum).await?);
++            let matched = positions(tx, catalog, term, maximum, document.as_ref()).await?;
++            indexed.insert(*term, matched);
+         }
+         let matches = phrases.iter().all(|phrase| {
+             let mut starts = indexed[phrase[0].as_str()].clone();
+@@ -1496,6 +1544,46 @@ impl ApplicationTransactions {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[tokio::test]
++    async fn posting_cursor_reuses_only_ranges_already_searched() {
++        let mut cursor = PostingCursor::default();
++        assert_eq!(
++            cursor.seek(80, async { Ok(Some(30)) }).await.unwrap(),
++            Some(30)
++        );
++        for bound in [80, 60, 30] {
++            assert_eq!(
++                cursor
++                    .seek(bound, async { panic!("range is cached") })
++                    .await
++                    .unwrap(),
++                Some(30)
++            );
++        }
++        assert!(matches!(
++            cursor
++                .seek(29, async { Err(Error::IncompatibleStore) })
++                .await,
++            Err(Error::IncompatibleStore)
++        ));
++        assert_eq!(
++            cursor.seek(29, async { Ok(Some(-2)) }).await.unwrap(),
++            Some(-2)
++        );
++        assert_eq!(cursor.seek(-3, async { Ok(None) }).await.unwrap(), None);
++        assert_eq!(
++            cursor
++                .seek(i64::MIN, async { panic!("range is exhausted") })
++                .await
++                .unwrap(),
++            None
++        );
++        assert_eq!(
++            cursor.seek(80, async { Ok(Some(30)) }).await.unwrap(),
++            Some(30)
++        );
++    }
+     #[test]
+     fn sqlite_glob_keeps_case_classes_literal_wildcards_and_nul_boundaries() {
+         for (pattern, text, expected) in [

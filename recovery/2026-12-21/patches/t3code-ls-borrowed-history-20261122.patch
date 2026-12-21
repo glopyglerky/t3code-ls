@@ -1,0 +1,457 @@
+diff --git a/apps/server/src/persistence/redb_projection_read_index.rs b/apps/server/src/persistence/redb_projection_read_index.rs
+index a4cb2bfda62443439268a0967958434fb73ffd45..38a6920c0011f12a5d6d9b4c53e5513c8caaaaf2 100644
+--- a/apps/server/src/persistence/redb_projection_read_index.rs
++++ b/apps/server/src/persistence/redb_projection_read_index.rs
+@@ -32,6 +32,7 @@ pub(crate) struct RowOrder {
+     pub ordinal: u64,
+ }
+ 
++#[derive(Clone)]
+ pub(crate) struct IndexedRow {
+     pub row: Map<String, Value>,
+     pub order: RowOrder,
+diff --git a/apps/server/src/persistence/redb_projection_window.rs b/apps/server/src/persistence/redb_projection_window.rs
+index d77c3aa0fc6914f687e27479032f32fe4bef192a..ef1e8ab2dcbe829d1aa801e04903e9cdc40245be 100644
+--- a/apps/server/src/persistence/redb_projection_window.rs
++++ b/apps/server/src/persistence/redb_projection_window.rs
+@@ -1,7 +1,7 @@
+ //! Native window selection. Only compact indexed metadata participates in the
+ //! selection and sort; full rows are loaded after the retained cohort is known.
+ 
+-use super::super::read_index::window::{equal_metadata, read_metadata};
++use super::super::read_index::window::{HistoryItems, equal_metadata, read_metadata};
+ use super::*;
+ 
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+@@ -146,7 +146,7 @@ async fn retained(
+     thread: &str,
+     window: &ProjectionRecordWindow,
+ ) -> Result<Retained> {
+-    let items = metadata(session, ITEMS, "thread_id", thread).await?;
++    let items = HistoryItems::load(session, thread).await?;
+     let thread_row = read_metadata(session, THREADS, thread)
+         .await?
+         .ok_or(Error::IncompatibleStore)?;
+@@ -158,7 +158,7 @@ async fn retained(
+     for run in &own_runs {
+         runs.insert(id(run, RUNS)?, cloned(run));
+     }
+-    for item in &items {
++    for item in &items.rows {
+         if let Some(run) = null_string(item, "run_id")? {
+             if !runs.contains_key(&run) {
+                 if let Some(found) = read_metadata(session, RUNS, &run).await? {
+@@ -172,11 +172,12 @@ async fn retained(
+                 );
+             }
+             if !run_items.contains_key(&run) {
+-                run_items.insert(run.clone(), metadata(session, ITEMS, "run_id", &run).await?);
++                run_items.insert(run.clone(), items.for_run(session, &run).await?);
+             }
+         }
+     }
+     let anchor = items
++        .rows
+         .iter()
+         .find(|item| string(item, "turn_item_id").ok().as_ref() == window.anchor_item_id.as_ref());
+     let anchor_ordinal = anchor
+@@ -195,7 +196,7 @@ async fn retained(
+         _ => None,
+     };
+     let mut eligible = Vec::new();
+-    for row in &items {
++    for row in &items.rows {
+         if number(row, "ordinal")? > anchor_ordinal {
+             continue;
+         }
+@@ -272,8 +273,7 @@ async fn retained(
+                 None => None,
+             };
+             let root = node
+-                .as_ref()
+-                .map(|node| string(node, "root_node_id"))
++                .map(|node| string(&node, "root_node_id"))
+                 .transpose()?
+                 .or(node_id);
+             if let Some(attempts) = related_attempts {
+@@ -386,7 +386,7 @@ async fn retained(
+     };
+     let latest_user = users.iter().max().copied();
+     let mut blocked = BTreeSet::new();
+-    for item in &items {
++    for item in &items.rows {
+         let kind = string(item, "type")?;
+         if ["run_interrupt_request", "run_interrupt_result"].contains(&kind.as_str())
+             || (kind == "error"
+@@ -472,6 +472,7 @@ async fn retained(
+             .max()
+             .unwrap();
+         let tail = items
++            .rows
+             .iter()
+             .filter(|row| number(row, "ordinal").ok() == Some(last))
+             .map(|row| id(row, ITEMS))
+@@ -537,7 +538,7 @@ async fn retained(
+         }
+     }
+     if window.anchor_item_id.is_none() && window.required_run_id.is_none() {
+-        let mut all = sort_rows(ProjectionRecordField::TurnItems, items)?;
++        let mut all = sort_rows(ProjectionRecordField::TurnItems, items.rows)?;
+         if let Some(latest) = all.pop() {
+             if retained_ids.insert(id(&latest, ITEMS)?) {
+                 selected.push(latest);
+diff --git a/apps/server/src/persistence/redb_projection_window_index.rs b/apps/server/src/persistence/redb_projection_window_index.rs
+index 3e10839abd39a307fd198330d442c67b1bbdc505..bb4e5f3b948273c6cfbd95c72ee3a622144bcb18 100644
+--- a/apps/server/src/persistence/redb_projection_window_index.rs
++++ b/apps/server/src/persistence/redb_projection_window_index.rs
+@@ -1,6 +1,8 @@
+ //! Compact projection metadata: select a bounded history window before loading
+ //! message bodies, plan markdown, and potentially megabytes of tool output.
+ 
++use std::{borrow::Cow, collections::BTreeMap};
++
+ use super::*;
+ 
+ #[derive(Deserialize, Serialize, PartialEq)]
+@@ -467,6 +469,59 @@ pub(crate) async fn equal_metadata(
+     column: &str,
+     value: &Value,
+ ) -> Result<Vec<IndexedRow>> {
++    Ok(
++        equal_metadata_inner(session, name, column, value, None, None)
++            .await?
++            .into_iter()
++            .map(Cow::into_owned)
++            .collect(),
++    )
++}
++
++// Owned by retained(), never by a transaction. Keep envelope identities rather
++// than reconstructing them from potentially malformed business columns.
++pub(crate) struct HistoryItems {
++    pub(crate) rows: Vec<IndexedRow>,
++    identities: BTreeMap<String, (Vec<Value>, usize)>,
++}
++
++impl HistoryItems {
++    pub(crate) async fn load(session: &mut Session, thread: &str) -> Result<Self> {
++        let mut identities = BTreeMap::new();
++        let capture = session.read_snapshot_validation.is_some();
++        let rows = equal_metadata_inner(
++            session,
++            ITEMS,
++            "thread_id",
++            &text_cell(thread),
++            None,
++            capture.then_some(&mut identities),
++        )
++        .await?;
++        let rows = rows.into_iter().map(Cow::into_owned).collect();
++        Ok(Self { rows, identities })
++    }
++
++    pub(crate) async fn for_run<'a>(
++        &'a self,
++        session: &mut Session,
++        run: &str,
++    ) -> Result<Vec<Cow<'a, IndexedRow>>> {
++        // Writers always use the original reads, even if passed a reader's
++        // cohort accidentally. The production caller never changes sessions.
++        let reuse = session.read_snapshot_validation.is_some().then_some(self);
++        equal_metadata_inner(session, ITEMS, "run_id", &text_cell(run), reuse, None).await
++    }
++}
++
++async fn equal_metadata_inner<'a>(
++    session: &mut Session,
++    name: &str,
++    column: &str,
++    value: &Value,
++    reuse: Option<&'a HistoryItems>,
++    mut capture: Option<&mut BTreeMap<String, (Vec<Value>, usize)>>,
++) -> Result<Vec<Cow<'a, IndexedRow>>> {
+     ensure_ready(session).await?;
+     if !SPECS.iter().any(|spec| spec.name == name)
+         || !(column == "all"
+@@ -491,6 +546,31 @@ pub(crate) async fn equal_metadata(
+             {
+                 return Err(Error::IncompatibleStore);
+             }
++            // Scan and validate every alternate relationship witness before
++            // consulting the already validated immutable thread cohort.
++            let identity = if name == ITEMS && (reuse.is_some() || capture.is_some()) {
++                match witness.primary.as_slice() {
++                    [cell] if cell.get("type").and_then(Value::as_str) == Some("text") => {
++                        cell.get("value").and_then(Value::as_str)
++                    }
++                    _ => None,
++                }
++            } else {
++                None
++            };
++            let cached = reuse.and_then(|items| {
++                let (primary, offset) = items.identities.get(identity?)?;
++                (primary == &witness.primary).then(|| &items.rows[*offset])
++            });
++            if let Some(row) = cached {
++                if row.order != witness.order {
++                    return Err(Error::IncompatibleStore);
++                }
++                result.push(Cow::Borrowed(row));
++                cursor = index;
++                cursor.push(0);
++                continue;
++            }
+             let bytes = session
+                 .transaction
+                 .get(&key(&session.catalog, name, &witness.primary))
+@@ -503,10 +583,13 @@ pub(crate) async fn equal_metadata(
+             {
+                 return Err(Error::IncompatibleStore);
+             }
+-            result.push(IndexedRow {
++            if let (Some(identities), Some(identity)) = (&mut capture, identity) {
++                identities.insert(identity.to_owned(), (metadata.primary, result.len()));
++            }
++            result.push(Cow::Owned(IndexedRow {
+                 row: metadata.row,
+                 order: metadata.order,
+-            });
++            }));
+             cursor = index;
+             cursor.push(0);
+         }
+@@ -544,6 +627,233 @@ pub(crate) async fn read_metadata(
+ #[cfg(test)]
+ mod compact_tests {
+     use super::*;
++    use crate::application::ApplicationTransactionMode;
++    use crate::test_support::TestFixture;
++
++    async fn history_fixture() -> (
++        TestFixture,
++        Store,
++        ApplicationTransactions,
++        ApplicationCatalog,
++        IndexRow,
++    ) {
++        let fixture = TestFixture::start().await;
++        let store = fixture.initialize().await;
++        store.bootstrap_application().await.unwrap();
++        while !store
++            .prepare_application_projection_reads()
++            .await
++            .unwrap()
++            .prepared
++        {}
++        let catalog =
++            decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
++        let mut tx = store.db.begin().await.unwrap();
++        let mut row = spec(ITEMS)
++            .columns
++            .iter()
++            .map(|(name, kind)| {
++                (
++                    (*name).to_owned(),
++                    match kind {
++                        T => text_cell("fixture"),
++                        I => int_cell(1),
++                        NT | NI => nullable_cell(None),
++                    },
++                )
++            })
++            .collect::<Map<String, Value>>();
++        for (column, value) in [
++            ("turn_item_id", "history-item"),
++            ("thread_id", "history-thread"),
++            ("run_id", "history-run"),
++            ("type", "user_message"),
++            ("payload_json", "{}"),
++        ] {
++            row.insert(column.into(), text_cell(value));
++        }
++        let order = RowOrder {
++            epoch: 1,
++            ordinal: 1,
++        };
++        insert_entries(&mut tx, &catalog, ITEMS, &row, order)
++            .await
++            .unwrap();
++        tx.commit().await.unwrap();
++        let witness = entries(ITEMS, &row, order)
++            .unwrap()
++            .into_iter()
++            .find(|w| w.column == "run_id")
++            .unwrap();
++        let app = ApplicationTransactions::new(store.clone());
++        (fixture, store, app, catalog, witness)
++    }
++
++    #[tokio::test]
++    async fn history_reuse_checks_every_alternate_run_witness_and_missing_metadata() {
++        for corruption in [
++            "key",
++            "table",
++            "column",
++            "value",
++            "primary",
++            "order",
++            "missing-foreign",
++            "foreign",
++        ] {
++            let (_fixture, store, mut app, catalog, witness) = history_fixture().await;
++            let mut changed = witness.clone();
++            let original_key = index_key(&catalog, &witness);
++            let mut changed_key = original_key.clone();
++            match corruption {
++                "key" => changed_key.push(b'x'),
++                "table" => changed.table = NODES.into(),
++                "column" => changed.column = "thread_id".into(),
++                "value" => changed.value = text_cell("another-run"),
++                "primary" => changed.primary = vec![int_cell(1)],
++                "order" => changed.order.ordinal += 1,
++                "missing-foreign" | "foreign" => {
++                    changed.primary = vec![text_cell("foreign-item")];
++                    changed_key = index_key(&catalog, &changed);
++                }
++                _ => unreachable!(),
++            }
++            let mut tx = store.db.begin().await.unwrap();
++            if corruption == "foreign" {
++                let original = tx
++                    .get(&key(&catalog, ITEMS, &witness.primary))
++                    .await
++                    .unwrap()
++                    .unwrap();
++                let mut foreign: Metadata = decode(&original).unwrap();
++                foreign.primary = changed.primary.clone();
++                foreign
++                    .row
++                    .insert("turn_item_id".into(), text_cell("foreign-item"));
++                foreign
++                    .row
++                    .insert("thread_id".into(), text_cell("foreign-thread"));
++                tx.put(
++                    key(&catalog, ITEMS, &foreign.primary),
++                    encode(&foreign).unwrap(),
++                )
++                .await
++                .unwrap();
++            }
++            tx.delete(original_key).await.unwrap();
++            tx.put(changed_key, encode(&changed).unwrap())
++                .await
++                .unwrap();
++            tx.commit().await.unwrap();
++
++            app.begin_mode("reader", ApplicationTransactionMode::Read, None)
++                .await
++                .unwrap();
++            let mut session = app.take("reader").unwrap();
++            let items = HistoryItems::load(&mut session, "history-thread")
++                .await
++                .unwrap();
++            assert_eq!(items.rows.len(), 1);
++            let original =
++                equal_metadata(&mut session, ITEMS, "run_id", &text_cell("history-run")).await;
++            let reused = items.for_run(&mut session, "history-run").await;
++            if corruption == "foreign" {
++                let original = original.unwrap();
++                let reused = reused.unwrap();
++                assert_eq!(original.len(), 1);
++                assert!(matches!(reused.as_slice(), [Cow::Owned(_)]));
++                assert_eq!(original[0].row, reused[0].row);
++                assert_eq!(original[0].order, reused[0].order);
++                assert_eq!(text(&reused[0].row, "thread_id").unwrap(), "foreign-thread");
++            } else {
++                assert!(
++                    matches!(original, Err(Error::IncompatibleStore)),
++                    "{corruption}"
++                );
++                assert!(
++                    matches!(reused, Err(Error::IncompatibleStore)),
++                    "{corruption}"
++                );
++            }
++            session.transaction.rollback().await.unwrap();
++        }
++    }
++
++    #[tokio::test]
++    async fn history_reuse_stays_in_old_snapshot_and_writers_read_fresh_after_restore() {
++        let (_fixture, store, mut app, catalog, witness) = history_fixture().await;
++        let metadata_key = key(&catalog, ITEMS, &witness.primary);
++        app.begin_mode("old", ApplicationTransactionMode::Read, None)
++            .await
++            .unwrap();
++        let mut old = app.take("old").unwrap();
++        let items = HistoryItems::load(&mut old, "history-thread")
++            .await
++            .unwrap();
++        let mut tx = store.db.begin().await.unwrap();
++        let bytes = tx.get(&metadata_key).await.unwrap().unwrap();
++        let mut corrupt: Metadata = decode(&bytes).unwrap();
++        corrupt.order.ordinal += 1;
++        tx.put(metadata_key.clone(), encode(&corrupt).unwrap())
++            .await
++            .unwrap();
++        tx.commit().await.unwrap();
++        let before = equal_metadata(&mut old, ITEMS, "run_id", &text_cell("history-run"))
++            .await
++            .unwrap();
++        let reused = items.for_run(&mut old, "history-run").await.unwrap();
++        assert!(
++            matches!(reused.as_slice(), [Cow::Borrowed(row)] if std::ptr::eq(*row, &items.rows[0]))
++        );
++        assert_eq!(before[0].row, reused[0].row);
++        assert_eq!(before[0].order, reused[0].order);
++        drop(items);
++        old.transaction.rollback().await.unwrap();
++        app.begin_mode("new", ApplicationTransactionMode::Read, None)
++            .await
++            .unwrap();
++        let mut new = app.take("new").unwrap();
++        assert!(matches!(
++            HistoryItems::load(&mut new, "history-thread").await,
++            Err(Error::IncompatibleStore)
++        ));
++        new.transaction.rollback().await.unwrap();
++
++        // A writer has no reusable identity lookup. Each operation is fresh,
++        // including after restoring an overlay to its root/savepoint state.
++        app.begin("writer").await.unwrap();
++        app.savepoint("writer", "nested").await.unwrap();
++        let mut writer = app.take("writer").unwrap();
++        writer
++            .transaction
++            .put(metadata_key.clone(), bytes.clone())
++            .await
++            .unwrap();
++        let fresh = HistoryItems::load(&mut writer, "history-thread")
++            .await
++            .unwrap();
++        assert!(fresh.identities.is_empty());
++        assert_eq!(
++            fresh
++                .for_run(&mut writer, "history-run")
++                .await
++                .unwrap()
++                .len(),
++            1
++        );
++        drop(fresh);
++        app.finish("writer", writer, Ok(())).await.unwrap();
++        app.rollback_to("writer", "nested").await.unwrap();
++        app.release("writer", "nested").await.unwrap();
++        let mut writer = app.take("writer").unwrap();
++        assert!(matches!(
++            HistoryItems::load(&mut writer, "history-thread").await,
++            Err(Error::IncompatibleStore)
++        ));
++        writer.transaction.rollback().await.unwrap();
++        // Root rollback must not publish the temporary repair.
++        assert_ne!(store.db.read(&metadata_key).await.unwrap().unwrap(), bytes);
++    }
+ 
+     #[test]
+     fn shell_metadata_drops_bodies_and_keeps_idle_compaction_flags() {

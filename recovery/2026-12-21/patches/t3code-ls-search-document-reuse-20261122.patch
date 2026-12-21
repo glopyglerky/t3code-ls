@@ -1,0 +1,147 @@
+diff --git a/apps/server/src/persistence/redb_thread_search.rs b/apps/server/src/persistence/redb_thread_search.rs
+index 9e1573a84560edc3d6e86867f21fa4f250b16242..040de6fe634dfaaa430f8814d9f39ba38cbb3ca9 100644
+--- a/apps/server/src/persistence/redb_thread_search.rs
++++ b/apps/server/src/persistence/redb_thread_search.rs
+@@ -667,9 +667,37 @@ fn phrases(input: &str) -> Result<Vec<Vec<String>>> {
+     Ok(result)
+ }
+ 
++#[derive(Default)]
++struct SearchDocuments {
++    rows: BTreeMap<i64, Option<LiveDocument>>,
++}
++
++impl SearchDocuments {
++    async fn get(
++        &mut self,
++        tx: &mut Transaction,
++        catalog: &ApplicationCatalog,
++        rowid: i64,
++    ) -> Result<Option<&LiveDocument>> {
++        // Term cursors in one query repeatedly reach the same recent rowids.
++        // Cache both hits and misses for this transaction only.
++        if self.rows.len() == 32 && !self.rows.contains_key(&rowid) {
++            self.rows.clear();
++        }
++        let document = match self.rows.entry(rowid) {
++            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
++            std::collections::btree_map::Entry::Vacant(entry) => {
++                entry.insert(live_document(tx, catalog, rowid).await?)
++            }
++        };
++        Ok(document.as_ref())
++    }
++}
++
+ async fn legacy_next_document(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
++    documents: &mut SearchDocuments,
+     term: &str,
+     mut maximum: i64,
+ ) -> Result<Option<i64>> {
+@@ -687,7 +715,7 @@ async fn legacy_next_document(
+         if posting.term != term || rowid > maximum || posting_keys(catalog, &posting)?[0] != key {
+             return Err(Error::IncompatibleStore);
+         }
+-        let available = match live_document(tx, catalog, rowid).await? {
++        let available = match documents.get(tx, catalog, rowid).await? {
+             None => true,
+             Some(document) if !document.source_present || document.suppressed.contains(term) => {
+                 false
+@@ -711,6 +739,7 @@ async fn legacy_next_document(
+ async fn direct_next_document(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
++    documents: &mut SearchDocuments,
+     term: &str,
+     maximum: i64,
+ ) -> Result<Option<i64>> {
+@@ -732,7 +761,8 @@ async fn direct_next_document(
+         return Err(Error::IncompatibleStore);
+     }
+     validate_positions(&posting.positions)?;
+-    let document = live_document(tx, catalog, rowid)
++    let document = documents
++        .get(tx, catalog, rowid)
+         .await?
+         .ok_or(Error::IncompatibleStore)?;
+     if document
+@@ -748,6 +778,7 @@ async fn direct_next_document(
+ async fn bucket_next_document(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
++    documents: &mut SearchDocuments,
+     term: &str,
+     mut maximum: i64,
+ ) -> Result<Option<i64>> {
+@@ -767,7 +798,8 @@ async fn bucket_next_document(
+         if rowid > maximum || live_bucket_key(catalog, number, rowid) != key {
+             return Err(Error::IncompatibleStore);
+         }
+-        let document = live_document(tx, catalog, rowid)
++        let document = documents
++            .get(tx, catalog, rowid)
+             .await?
+             .ok_or(Error::IncompatibleStore)?;
+         if document.buckets.binary_search(&number).is_err() {
+@@ -786,13 +818,14 @@ async fn bucket_next_document(
+ async fn next_document(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
++    documents: &mut SearchDocuments,
+     term: &str,
+     maximum: i64,
+ ) -> Result<Option<i64>> {
+     Ok([
+-        legacy_next_document(tx, catalog, term, maximum).await?,
+-        direct_next_document(tx, catalog, term, maximum).await?,
+-        bucket_next_document(tx, catalog, term, maximum).await?,
++        legacy_next_document(tx, catalog, documents, term, maximum).await?,
++        direct_next_document(tx, catalog, documents, term, maximum).await?,
++        bucket_next_document(tx, catalog, documents, term, maximum).await?,
+     ]
+     .into_iter()
+     .flatten()
+@@ -802,11 +835,12 @@ async fn next_document(
+ async fn positions(
+     tx: &mut Transaction,
+     catalog: &ApplicationCatalog,
++    documents: &mut SearchDocuments,
+     term: &str,
+     rowid: i64,
+ ) -> Result<Positions> {
+     let mut survivor = false;
+-    if let Some(document) = live_document(tx, catalog, rowid).await? {
++    if let Some(document) = documents.get(tx, catalog, rowid).await? {
+         if document
+             .terms
+             .binary_search_by(|candidate| candidate.as_str().cmp(term))
+@@ -902,12 +936,14 @@ async fn matching_documents(
+     if terms.is_empty() {
+         return Ok(Vec::new());
+     }
++    let mut documents = SearchDocuments::default();
+     let mut maximum = i64::MAX;
+     let mut result = Vec::new();
+     loop {
+         let mut aligned = true;
+         for term in &terms {
+-            let Some(found) = next_document(tx, catalog, term, maximum).await? else {
++            let Some(found) = next_document(tx, catalog, &mut documents, term, maximum).await?
++            else {
+                 return Ok(result);
+             };
+             if found != maximum {
+@@ -920,7 +956,10 @@ async fn matching_documents(
+         }
+         let mut indexed = BTreeMap::new();
+         for term in &terms {
+-            indexed.insert(*term, positions(tx, catalog, term, maximum).await?);
++            indexed.insert(
++                *term,
++                positions(tx, catalog, &mut documents, term, maximum).await?,
++            );
+         }
+         let matches = phrases.iter().all(|phrase| {
+             let mut starts = indexed[phrase[0].as_str()].clone();
