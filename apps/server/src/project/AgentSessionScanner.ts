@@ -99,21 +99,34 @@ const openTranscriptReader = Effect.fn("AgentSessionScanner.openTranscriptReader
   reserveInput: (bytes: number) => number = (bytes) => bytes,
 ) {
   if (!isCompressedRollout(filePath)) return (size: number) => file.readAlloc(size);
-  const input = Stream.unfold(0, Effect.fnUntraced(function* (offset: number) {
-    if (offset === inputBytes) return;
-    const size = reserveInput(Math.min(TRANSCRIPT_PREFIX_BYTES, inputBytes - offset));
-    if (size === 0) {
-      return yield* new TranscriptParseError({ filePath, cause: "Compressed input budget exhausted" });
-    }
-    const bytes = yield* file.readAlloc(size);
-    if (Option.isNone(bytes)) {
-      return yield* new TranscriptParseError({ filePath, cause: "Compressed file ended before its recorded size" });
-    }
-    return [bytes.value, offset + bytes.value.byteLength] as const;
-  }));
-  const pull = yield* Stream.toPull(input.pipe(NodeStream.pipeThroughSimple(() =>
-    NodeZlib.createZstdDecompress({ chunkSize: TRANSCRIPT_PREFIX_BYTES }),
-  )));
+  const input = Stream.unfold(
+    0,
+    Effect.fnUntraced(function* (offset: number) {
+      if (offset === inputBytes) return;
+      const size = reserveInput(Math.min(TRANSCRIPT_PREFIX_BYTES, inputBytes - offset));
+      if (size === 0) {
+        return yield* new TranscriptParseError({
+          filePath,
+          cause: "Compressed input budget exhausted",
+        });
+      }
+      const bytes = yield* file.readAlloc(size);
+      if (Option.isNone(bytes)) {
+        return yield* new TranscriptParseError({
+          filePath,
+          cause: "Compressed file ended before its recorded size",
+        });
+      }
+      return [bytes.value, offset + bytes.value.byteLength] as const;
+    }),
+  );
+  const pull = yield* Stream.toPull(
+    input.pipe(
+      NodeStream.pipeThroughSimple(() =>
+        NodeZlib.createZstdDecompress({ chunkSize: TRANSCRIPT_PREFIX_BYTES }),
+      ),
+    ),
+  );
   let pending: ReadonlyArray<Uint8Array> = [];
   let done = false;
   return Effect.fnUntraced(function* (size: number) {
@@ -579,13 +592,20 @@ function encodeCodexCanonicalRequest(records: ReadonlyArray<DecodedTranscriptRec
   const responseRows = new Map<number, number>();
   let bytes = Buffer.byteLength("[1,[]]\n", "utf8");
   for (const [index, row] of codexCanonicalRows(records)) {
-    if (typeof row === "string" && (row.length > MAX_NATIVE_CODEX_IMPORT_FRAME || !row.isWellFormed())) {
+    if (
+      typeof row === "string" &&
+      (row.length > MAX_NATIVE_CODEX_IMPORT_FRAME || !row.isWellFormed())
+    ) {
       return undefined;
     }
     if (row !== null && typeof row !== "string") {
       const [turnId, text] = row;
-      if (turnId.length + text.length > MAX_NATIVE_CODEX_IMPORT_FRAME ||
-        !turnId.isWellFormed() || !text.isWellFormed()) return undefined;
+      if (
+        turnId.length + text.length > MAX_NATIVE_CODEX_IMPORT_FRAME ||
+        !turnId.isWellFormed() ||
+        !text.isWellFormed()
+      )
+        return undefined;
       responseRows.set(rows.length, index);
     }
     const encoded = JSON.stringify(row);
@@ -625,9 +645,10 @@ function parseAgentSessionRecords(
   let firstUserMessage:
     | (AgentSessionThreadMessage & { readonly codexResponseUser: boolean })
     | undefined;
-  const canonicalCodexResponseUserIndices = input.source === "codex"
-    ? nativeCodexResponseUsers ?? canonicalCodexResponseUsers(records)
-    : undefined;
+  const canonicalCodexResponseUserIndices =
+    input.source === "codex"
+      ? (nativeCodexResponseUsers ?? canonicalCodexResponseUsers(records))
+      : undefined;
 
   let conversationMessageCount = 0;
   const retainMessage = (
@@ -684,12 +705,15 @@ function parseAgentSessionRecords(
       if (record.type !== "user" && record.type !== "assistant") continue;
       const { text, titleText } = claudeVisibleText(record);
       if (text.length === 0) continue;
-      retainMessage({
-        role: record.type,
-        text,
-        createdAt: normalizeTimestamp(record.timestamp, fallbackTimestamp),
-        codexResponseUser: false,
-      }, titleText);
+      retainMessage(
+        {
+          role: record.type,
+          text,
+          createdAt: normalizeTimestamp(record.timestamp, fallbackTimestamp),
+          codexResponseUser: false,
+        },
+        titleText,
+      );
       continue;
     }
 
@@ -765,7 +789,8 @@ function parseAgentSessionRecords(
     source: input.source,
     providerInstanceId: input.providerInstanceId,
     providerSessionId,
-    title: claudeFields.customTitle ?? title ?? derivedTitle ?? bareCommandTitle ?? "Imported thread",
+    title:
+      claudeFields.customTitle ?? title ?? derivedTitle ?? bareCommandTitle ?? "Imported thread",
     model,
     createdAt: retainedMessages[0]?.createdAt ?? fallbackTimestamp,
     updatedAt: fallbackTimestamp,
@@ -906,10 +931,7 @@ type TranscriptIdentity = Pick<
 
 const fileIdKey = (inode: TranscriptIdentity["inode"]) => (inode === null ? null : String(inode));
 
-export function sameTranscriptIdentity(
-  left: TranscriptIdentity,
-  right: TranscriptIdentity,
-): boolean {
+function sameTranscriptIdentity(left: TranscriptIdentity, right: TranscriptIdentity): boolean {
   // Unsafe legacy numbers may already have lost file ID precision.
   if (
     (typeof left.inode === "number" && !Number.isSafeInteger(left.inode)) ||
@@ -945,36 +967,51 @@ export const make = Effect.gen(function* () {
   const foldWorktreeCase = isWindows;
   const hostEnvironment = yield* HostProcess.Environment;
   const architecture = yield* HostProcess.Architecture;
-  const codexImportHelper = hostEnvironment.T3_CODE_LS_CODEX_IMPORT_NATIVE === "1"
-    ? selectNativeExecutable(
-        "project",
-        hostEnvironment.T3_CODE_LS_PROJECT_EXECUTABLE,
-        platform,
-        architecture,
-        hostEnvironment.T3_CODE_LS_IMPLEMENTATION,
-      )
-    : undefined;
+  const codexImportHelper =
+    hostEnvironment.T3_CODE_LS_CODEX_IMPORT_NATIVE === "1"
+      ? selectNativeExecutable(
+          "project",
+          hostEnvironment.T3_CODE_LS_PROJECT_EXECUTABLE,
+          platform,
+          architecture,
+          hostEnvironment.T3_CODE_LS_IMPLEMENTATION,
+        )
+      : undefined;
   const nativeCodexResponseUsers = Effect.fn("AgentSessionScanner.nativeCodexResponseUsers")(
     function* (records: ReadonlyArray<DecodedTranscriptRecord>) {
-      if (codexImportHelper === undefined || !path.isAbsolute(codexImportHelper) ||
-        codexImportHelper.includes("\0")) return undefined;
+      if (
+        codexImportHelper === undefined ||
+        !path.isAbsolute(codexImportHelper) ||
+        codexImportHelper.includes("\0")
+      )
+        return undefined;
       const request = encodeCodexCanonicalRequest(records);
       if (request === undefined) return undefined;
       const { stdin, responseRows } = request;
       if (responseRows.size === 0) return new Set<number>();
-      const output = yield* processRunner.run({
-        command: codexImportHelper,
-        args: ["codex-import"],
-        env: {},
-        extendEnv: false,
-        stdin,
-        timeout: "5 seconds",
-        maxOutputBytes: MAX_NATIVE_CODEX_IMPORT_FRAME,
-        outputMode: "error",
-      }).pipe(Effect.orElseSucceed(() => undefined));
-      if (!output || output.code !== 0 || output.stderr !== "" || output.timedOut ||
-        output.stdoutTruncated || output.stdoutInvalidUtf8 || !output.stdout.endsWith("\n") ||
-        output.stdout.slice(0, -1).includes("\n")) return undefined;
+      const output = yield* processRunner
+        .run({
+          command: codexImportHelper,
+          args: ["codex-import"],
+          env: {},
+          extendEnv: false,
+          stdin,
+          timeout: "5 seconds",
+          maxOutputBytes: MAX_NATIVE_CODEX_IMPORT_FRAME,
+          outputMode: "error",
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        !output ||
+        output.code !== 0 ||
+        output.stderr !== "" ||
+        output.timedOut ||
+        output.stdoutTruncated ||
+        output.stdoutInvalidUtf8 ||
+        !output.stdout.endsWith("\n") ||
+        output.stdout.slice(0, -1).includes("\n")
+      )
+        return undefined;
       const decoded = Option.getOrUndefined(decodeCodexImportIndices(output.stdout));
       if (decoded === undefined) return undefined;
       const suppressed = new Set<number>();
@@ -1201,16 +1238,21 @@ export const make = Effect.gen(function* () {
             const compressed = isCompressedRollout(transcript.filePath);
             const inputBytes = Math.min(MAX_TRANSCRIPT_SCAN_BYTES, transcript.identity.size);
             const maxBytes = compressed ? MAX_TRANSCRIPT_SCAN_BYTES : inputBytes;
-            const read = yield* openTranscriptReader(file, transcript.filePath, inputBytes, (size) => {
-              if (budget.operationsRemaining === 0 || budget.bytesRemaining === 0) {
-                budget.truncated = true;
-                return 0;
-              }
-              budget.operationsRemaining -= 1;
-              const reserved = Math.min(size, budget.bytesRemaining);
-              budget.bytesRemaining -= reserved;
-              return reserved;
-            });
+            const read = yield* openTranscriptReader(
+              file,
+              transcript.filePath,
+              inputBytes,
+              (size) => {
+                if (budget.operationsRemaining === 0 || budget.bytesRemaining === 0) {
+                  budget.truncated = true;
+                  return 0;
+                }
+                budget.operationsRemaining -= 1;
+                const reserved = Math.min(size, budget.bytesRemaining);
+                budget.bytesRemaining -= reserved;
+                return reserved;
+              },
+            );
             const reserveRecord = () => {
               if (
                 recordsRead === MAX_METADATA_RECORDS_PER_TRANSCRIPT ||
@@ -1278,13 +1320,14 @@ export const make = Effect.gen(function* () {
     expanded?: { readonly available: number; readonly debit: (bytes: number) => void },
   ) {
     const compressed = isCompressedRollout(filePath);
-    const capacity = compressed ? expanded?.available ?? 0 : expected.size;
+    const capacity = compressed ? (expanded?.available ?? 0) : expected.size;
     const readBytes = prefix?.endByteOffset ?? Math.min(capacity, MAX_IMPORTED_TRANSCRIPT_BYTES);
     if (
       readBytes > capacity ||
       readBytes > MAX_IMPORTED_TRANSCRIPT_BYTES ||
       (compressed && (capacity === 0 || expected.size > MAX_IMPORTED_TRANSCRIPT_BYTES))
-    ) return null;
+    )
+      return null;
     const verifyEnd = compressed && prefix === undefined;
 
     return yield* Effect.scoped(
@@ -1363,7 +1406,8 @@ export const make = Effect.gen(function* () {
                 return null;
               }
 
-              if (compressed) expanded?.debit(Math.min(next.value.byteLength, readBytes - bytesRead));
+              if (compressed)
+                expanded?.debit(Math.min(next.value.byteLength, readBytes - bytesRead));
               bytesRead += next.value.byteLength;
               if (bytesRead > readBytes) return null;
               const withinBudget = yield* Effect.try({
@@ -1579,8 +1623,11 @@ export const make = Effect.gen(function* () {
             }
             const directory = path.join(sessionsDir, year, month, day);
             for (const entry of (yield* readDirectory(directory)).toSorted().toReversed()) {
-              if (!entry.startsWith("rollout-") ||
-                (!entry.endsWith(".jsonl") && !isCompressedRollout(entry))) continue;
+              if (
+                !entry.startsWith("rollout-") ||
+                (!entry.endsWith(".jsonl") && !isCompressedRollout(entry))
+              )
+                continue;
               if (operationsRemaining <= 0) {
                 truncated = true;
                 break;
@@ -2220,12 +2267,12 @@ export const make = Effect.gen(function* () {
                   snapshot.historyBytes,
                 )
               : null;
-          const records = inheritedRecords === null
-            ? snapshot.records
-            : [...inheritedRecords, ...snapshot.records];
-          const nativeResponseUsers = candidate.source === "codex"
-            ? yield* nativeCodexResponseUsers(records)
-            : undefined;
+          const records =
+            inheritedRecords === null
+              ? snapshot.records
+              : [...inheritedRecords, ...snapshot.records];
+          const nativeResponseUsers =
+            candidate.source === "codex" ? yield* nativeCodexResponseUsers(records) : undefined;
           const parsedThread = parseAgentSessionRecords(
             {
               source: candidate.source,

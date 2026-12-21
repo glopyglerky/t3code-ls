@@ -5,5 +5,9 @@
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },
-  "include": ["**/*.ts"]
+  "include": [
+    "**/*.ts",
+    "../apps/server/scripts/packaged-server-fixture.ts",
+    "../packages/client-runtime/src/rpc/protocol.ts"
+  ]
 }

@@ -21,13 +21,22 @@ regex = "=1.13.2"
 # immutable revision; never silently resolve the upstream crates.io package.
 redb = { version = "=4.5.0", git = "https://github.com/glopyglerky/omdb", rev = "b2ff031398b1f0a793a352db7a699575b5d4d3d4" }
 # Test-only ordered engine comparison. The application owner keeps its separate pin above.
-redb-bench-compare = { git = "https://github.com/glopyglerky/omdb", rev = "efaf649fb270ce70257e53862295cc10e4bddab0", default-features = false, features = ["ordered-transactions"], optional = true }
+redb-bench-compare = { git = "https://github.com/glopyglerky/omdb", rev = "efaf649fb270ce70257e53862295cc10e4bddab0", default-features = false, features = [
+  "ordered-transactions",
+], optional = true }
 same-file = "=1.0.6"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.3"
 tempfile = "=3.27.0"
-tokio = { version = "=1.55.0", features = ["macros", "rt-multi-thread", "sync", "process", "io-util", "time"] }
+tokio = { version = "=1.55.0", features = [
+  "macros",
+  "rt-multi-thread",
+  "sync",
+  "process",
+  "io-util",
+  "time",
+] }
 t3-code-ls-core = { path = "../core" }
 unicode-segmentation = "=1.14.0"
 
@@ -38,7 +47,7 @@ rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"
 libc = "=0.2.192"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 getrandom = "=0.4.4"

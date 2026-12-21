@@ -28,6 +28,10 @@
       // release-desktop.yml runs the desktop launch check through xvfb-run, which knip
       // does not trace.
       "entry": [
+        // Standalone qualification commands and their process fixtures.
+        "android-pairing-fixture.ts",
+        "verify-android-outbox-runtime.ts",
+        "windows-shim-oracle.mjs",
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
@@ -56,6 +60,20 @@
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [
+        // Standalone qualification commands and their process fixtures.
+        "scripts/prepare-preview-fixture-browser.ts",
+        "scripts/provider-import-marker-fixture.mjs",
+        "scripts/provider-import-native-inspection.ts",
+        "scripts/scheduled-relay-crash-gate.mjs",
+        "scripts/scheduled-relay-provider-probe.mjs",
+        "scripts/verify-gpui-thread-history.ts",
+        "scripts/verify-gpui-thread-snapshot.ts",
+        "scripts/verify-gpui-thread-submit.ts",
+        "scripts/verify-packaged-claude-stdio.ts",
+        "scripts/verify-packaged-git-workspace.ts",
+        "scripts/verify-packaged-peer-links.ts",
+        "scripts/verify-provider-import-recovery.ts",
+        "scripts/verify-scheduled-relay-recovery.ts",
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
         "scripts/cli.ts",
@@ -114,6 +132,8 @@
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
       "entry": [
+        // Standalone qualification commands and their process fixtures.
+        "scripts/verify-packaged-fork-history.mjs",
         "scripts/warm-dep-cache.ts",
         // Retained built-client verification command; pristine upstream is trusted in fork CI.
         "scripts/verify-built-boot.ts",
@@ -131,6 +151,10 @@
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
+        // Standalone qualification commands and their process fixtures.
+        "outbox-dispatch-proof.ts",
+        "outbox-runtime-proof.ts",
+        "preferences-runtime-proof.ts",
         "index.ts!",
         "fingerprint.config.js",
         "plugins/*.cjs",
@@ -157,6 +181,9 @@
       "ignore": ["vendor/**"],
       // The bootstrap and Vite+ hook are loaded by shell/package configuration.
       "entry": [
+        // Standalone qualification commands and their process fixtures.
+        "scripts/fixtures/cache-http-workerd.mjs",
+        "scripts/verify-cache-http-workerd.mjs",
         "alchemy.run.ts!",
         "scripts/install.ts",
         "scripts/install-ci.ts",
@@ -168,7 +195,14 @@
     },
     "infra/relay": {
       // Alchemy loads src/worker.ts as the Worker entry and reads its default export.
-      "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!", "src/worker.ts!"],
+      "entry": [
+        // Standalone qualification commands and their process fixtures.
+        "scripts/fixtures/hook-inbox-workerd.mjs",
+        "scripts/verify-hook-inbox-workerd.mjs",
+        "alchemy.run.ts!",
+        "src/persistence/schema.ts!",
+        "src/worker.ts!",
+      ],
     },
     "packages/*": {
       // These workspace packages are private to this monorepo.

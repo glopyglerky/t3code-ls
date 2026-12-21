@@ -1,6 +1,6 @@
 //! Linux PTY ownership using portable-pty 0.9.0's safe host API.
 
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use filedescriptor::FileDescriptor;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
@@ -88,12 +88,11 @@ impl PtyOwner {
             .master
             .as_raw_fd()
             .ok_or_else(|| host("missing master descriptor"))?;
-        let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(host)?;
-        fcntl(
-            fd,
-            FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
-        )
-        .map_err(host)?;
+        // portable-pty exposes only a raw descriptor. A temporary duplicate shares
+        // the open file description and its flags while the master keeps ownership.
+        FileDescriptor::dup(&fd)
+            .and_then(|mut owned| owned.set_non_blocking(true))
+            .map_err(host)?;
         let reader = pair.master.try_clone_reader().map_err(host)?;
         let writer = pair.master.take_writer().map_err(host)?;
         let mut command = CommandBuilder::new(executable);

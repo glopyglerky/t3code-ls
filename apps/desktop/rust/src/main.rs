@@ -786,13 +786,14 @@ fn main() -> ExitCode {
                     }
                 },
             );
-            match result {
-                Ok(_) => cx.activate(true),
+            cx.spawn(async move |cx| match result.await {
+                Ok(_) => cx.update(|cx| cx.activate(true)),
                 Err(error) => {
                     eprintln!("Cannot open the GPUI fixture window: {error:#}");
                     std::process::exit(1);
                 }
-            }
+            })
+            .detach();
         });
     ExitCode::SUCCESS
 }

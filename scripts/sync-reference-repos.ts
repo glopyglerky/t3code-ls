@@ -212,9 +212,7 @@ export const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(functi
     });
   }
 
-  yield* Effect.gen(function* () {
-    yield* fs.rename(checkout, target);
-  }).pipe(mapFsError);
+  yield* fs.rename(checkout, target).pipe(mapFsError);
 
   yield* Console.log(
     `Restored optional cache ${repo.prefix}: ${commit} tree ${tree}. No source files staged or committed.`,

@@ -61,14 +61,14 @@ The fixture renders recorded text without executing the transcript's actions.
 The [pinned Zed GPUI source](https://github.com/zed-industries/zed/tree/f126950f9d3b62666f97437ae5d4ccac2272c4db/crates/gpui)
 documents the platform input handler and AccessKit integration. Its workspace
 uses Git revisions for dependencies including wgpu and font-kit. This isolated
-candidate uses the published Apache-2.0 GPUI snapshot from Zed
-`d2a4fb6ded7c470be25d1541281da3882495b65b`. Both GPUI and the platform backend
-use `0.3.12`. The textarea and button come from Apache-2.0
-`gpui-base 0.10.0`, from Longbridge's `f697c3133d55c64fa8a5b67926147fb3dadd276d`.
+candidate uses the published Apache-2.0 GPUI release from Zed
+`531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`. Both GPUI and the platform backend
+use `0.3.0`. The textarea and button come from Apache-2.0
+`gpui-base 1.1.0`, from Longbridge's `69b14e8f8481e4e675b179c38dfff33e29b304f5`.
 Cargo.lock pins the crate checksums. The T3 source remains MIT.
 [Zed license](https://github.com/zed-industries/zed/blob/f126950f9d3b62666f97437ae5d4ccac2272c4db/LICENSE-APACHE),
-[published GPUI platform manifest](https://docs.rs/crate/gpui-pre-platform/0.3.12/source/Cargo.toml),
-[gpui-base source and license](https://docs.rs/crate/gpui-base/0.10.0/source/).
+[published GPUI platform manifest](https://docs.rs/crate/gpui_platform/0.3.0/source/Cargo.toml),
+[gpui-base source and license](https://docs.rs/crate/gpui-base/1.1.0/source/).
 
 ## Read an application thread
 

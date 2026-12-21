@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The test controls a real Git child process to verify cache restoration.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";

@@ -8,6 +8,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import * as Schema from "effect/Schema";
 import { useEffect } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -21,6 +22,8 @@ import {
   confirmProjectFileQueryData,
   getUnsavedProjectFileQueryData,
 } from "./projectFilesQueryState";
+
+const isProjectWriteFileError = Schema.is(ProjectWriteFileError);
 
 export interface FileSaveTarget {
   readonly environmentId: EnvironmentId;
@@ -161,8 +164,11 @@ const fileSaveSessions = createFileSaveSessions({
     );
   },
   persist: async ({ environmentId, cwd, relativePath }, contents) => {
-    const expectedRevision =
-      getUnsavedProjectFileQueryData(environmentId, cwd, relativePath)?.revision;
+    const expectedRevision = getUnsavedProjectFileQueryData(
+      environmentId,
+      cwd,
+      relativePath,
+    )?.revision;
     const result = await runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
       environmentId,
       input: {
@@ -184,7 +190,7 @@ const fileSaveSessions = createFileSaveSessions({
       }
     } else {
       const failure = squashAtomCommandFailure(result);
-      if (failure instanceof ProjectWriteFileError && failure.failure === "file_changed") {
+      if (isProjectWriteFileError(failure) && failure.failure === "file_changed") {
         toastManager.add({
           type: "error",
           title: "File changed on disk",

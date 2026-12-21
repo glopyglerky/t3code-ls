@@ -270,7 +270,7 @@ it("keeps PDF links passive, activates web links, and jumps internally", async (
     internal.click();
     await expect.element(screen.getByText("2 / 2 pages")).toBeVisible();
     expect(opened).not.toHaveBeenCalled();
-    screen.getByRole("button", { name: "Previous page" }).element().click();
+    await screen.getByRole("button", { name: "Previous page" }).click();
     await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
     const external = await vi.waitFor(() => {
       const link = region.querySelector<HTMLAnchorElement>('a[href="https://example.com/"]');

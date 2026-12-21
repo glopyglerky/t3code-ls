@@ -196,7 +196,7 @@ function StopGenerationButton({
             className={className}
             label={label}
             disabled={disabled}
-            onPointerDown={onPointerDown}
+            {...(onPointerDown ? { onPointerDown } : {})}
             onActivate={activate}
             useStandard={useStandard}
             onUseStandard={() => setUseStandard(true)}
@@ -427,7 +427,10 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       : "bg-message-action text-message-action-foreground enabled:shadow-message-action/24 hover:bg-message-action-hover disabled:bg-foreground/12 disabled:text-muted-foreground",
   );
   const sendButtonDisabled =
-    isSendBusy || isSendDisabled || isEnvironmentUnavailable || (!hasSendableContent && !showResume);
+    isSendBusy ||
+    isSendDisabled ||
+    isEnvironmentUnavailable ||
+    (!hasSendableContent && !showResume);
   const sendButtonLabel = submitStatus ?? submitLabel;
   const sendButtonArt = (
     <>
@@ -485,7 +488,10 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     !isEditingQueuedMessage &&
     compactTokens === null;
   const renderDioxusStop =
-    useDioxusSubmit && !voiceInputActive && !isEditingQueuedMessage && compactBeforeSendTokens === null;
+    useDioxusSubmit &&
+    !voiceInputActive &&
+    !isEditingQueuedMessage &&
+    compactBeforeSendTokens === null;
   const stopButton =
     hideSubmitForStop || waitingForStop || (renderDioxusStop && canInterrupt)
       ? renderStopGenerationButton(false, renderDioxusStop)
