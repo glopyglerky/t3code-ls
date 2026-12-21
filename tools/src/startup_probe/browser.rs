@@ -94,9 +94,19 @@ impl Browser {
         let welcome_micros = server_started.elapsed().as_micros();
         let navigation_to_welcome_micros = navigation_started.elapsed().as_micros();
 
-        let action = self.script(
-            "return [...document.querySelectorAll('button')].find(e => !e.disabled && e.textContent.trim() === 'Start without an agent' && e.getClientRects().length > 0) ?? null;",
-        )?;
+        // Finishing the project scan can move the button between ChromeDriver's
+        // scroll and click. Wait for the fresh profile's final layout in both arms.
+        let action = r#"
+            const main = document.querySelector('main, [role=main]');
+            if (!main || main.innerText.includes('Looking for projects')) return null;
+            return [...main.querySelectorAll('button')].find(e =>
+                !e.disabled && e.textContent.trim() === 'Start without an agent' &&
+                e.getClientRects().length > 0) ?? null;
+        "#;
+        self.wait_for("the welcome action after project discovery", || {
+            self.script(action).map(|value| value[ELEMENT].is_string())
+        })?;
+        let action = self.script(action)?;
         let element = action[ELEMENT]
             .as_str()
             .ok_or("fresh profile did not offer Start without an agent")?;
