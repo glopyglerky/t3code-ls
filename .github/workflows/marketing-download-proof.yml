@@ -19,16 +19,16 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       VP_REMOTE_CACHE: "off"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "26.12.1"
+          node-version: "26.15.1"
       - name: Install the pinned compiler and frozen site dependencies
         run: |
           node tools/install-toolchain.mjs --destination "$RUNNER_TEMP/marketing-toolchain"
-          npm install --global pnpm@12.14.0 --ignore-scripts --no-audit --no-fund
+          npm install --global pnpm@12.30.1 --ignore-scripts --no-audit --no-fund
           pnpm install --frozen-lockfile
       - name: Generate release links and verify the emitted localized HTML
         run: |

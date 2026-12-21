@@ -7,7 +7,7 @@ Windows runner exercises the assembled archive. The jobs check source and
 artifact hashes at both transfers. The workflow uses unsigned test artifacts.
 The existing Linux native job remains selected for its original branches.
 
-The lane pins Node 26.12.1, Rust 1.99.1, frozen pnpm dependencies and the
+The lane pins Node 26.15.1, Rust 1.100.1, frozen pnpm dependencies and the
 resource monitor's Cargo lock. It explicitly selects the retained upstream
 service implementation for `win32-x64`. This follows the current platform
 selector, which does not qualify native service helpers on Windows. Cargo
@@ -282,7 +282,7 @@ calling batch file. [Rejected candidate](https://github.com/glopyglerky/t3code-l
 [Microsoft goto documentation](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/goto) ·
 [Microsoft cmd documentation](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd)
 
-`scripts/windows-shim-oracle.mjs` runs on actual Windows cmd with Node 26.12.1
+`scripts/windows-shim-oracle.mjs` runs on actual Windows cmd with Node 26.15.1
 and no installed product or package dependencies. It reproduces legacy
 self-deletion at exit zero, checks ordinary legacy statuses, then requires the
 new line to preserve exits 0, 1, 2, 130 and 3010 both with and without self-deletion.

@@ -11,8 +11,8 @@ publish = false
 [target.'cfg(target_os = "linux")'.dependencies]
 portable-pty = { version = "=0.9.0", default-features = false }
 nix = { version = "=0.28.0", default-features = false, features = ["fs", "signal", "process"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 
 [lints.rust]
 unsafe_code = "forbid"

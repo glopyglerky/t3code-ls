@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde_json = { version = "=1.0.154", default-features = false, features = ["alloc"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

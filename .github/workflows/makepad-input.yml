@@ -12,14 +12,14 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_ROUTES || '{}')['ubuntu-24.04'] || 'ubuntu-24.04' }}
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Exercise the shared reader without a toolkit window
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.99.1 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal
           export CARGO_HOME="$RUNNER_TEMP/makepad-reader-cargo"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/makepad-reader-target"
           export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
@@ -28,12 +28,12 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           sha256sum "$manifest" apps/desktop/makepad-input/Cargo.lock
           resolution=(--manifest-path "$manifest" --format-version 1 --filter-platform x86_64-unknown-linux-gnu)
-          if ! cargo +1.99.1 metadata --locked "${resolution[@]}" > /dev/null; then
-            cargo +1.99.1 metadata "${resolution[@]}" > /dev/null
+          if ! cargo +1.100.1 metadata --locked "${resolution[@]}" > /dev/null; then
+            cargo +1.100.1 metadata "${resolution[@]}" > /dev/null
             git --no-pager diff -- apps/desktop/makepad-input/Cargo.lock
             exit 1
           fi
-          cargo +1.99.1 test --locked --offline --manifest-path "$manifest" server_snapshot | tee "$RUNNER_TEMP/makepad-reader.log"
+          cargo +1.100.1 test --locked --offline --manifest-path "$manifest" server_snapshot | tee "$RUNNER_TEMP/makepad-reader.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/makepad-reader.log"
   macos-arm64:
     if: ${{ !startsWith(github.ref_name, 'candidate/t3code-ls-t01-makepad-input-lock-') && !startsWith(github.ref_name, 'candidate/t3code-ls-t01-makepad-input-cross-') }}
@@ -46,23 +46,23 @@ jobs:
       VP_REMOTE_CACHE: "off"
       VP_REMOTE_CACHE_URL: ""
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "26.12.1"
+          node-version: "26.15.1"
       - name: Build the locked desktop candidate
         run: |
           test "$(uname -m)" = arm64
           sw_vers
-          rustup toolchain install 1.99.1 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal
           export CARGO_HOME="$RUNNER_TEMP/makepad-cargo-home"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/makepad-target"
           manifest=apps/desktop/makepad-input/Cargo.toml
-          cargo +1.99.1 fetch --locked --manifest-path "$manifest"
-          cargo +1.99.1 test --locked --offline --manifest-path "$manifest" server_snapshot
-          cargo +1.99.1 build --locked --offline --manifest-path "$manifest"
+          cargo +1.100.1 fetch --locked --manifest-path "$manifest"
+          cargo +1.100.1 test --locked --offline --manifest-path "$manifest" server_snapshot
+          cargo +1.100.1 build --locked --offline --manifest-path "$manifest"
           shasum -a 256 "$manifest" apps/desktop/makepad-input/Cargo.lock \
             "$CARGO_TARGET_DIR/debug/t3-code-ls-makepad-input"
       - name: Exercise input in the native window
@@ -71,7 +71,7 @@ jobs:
           "$RUNNER_TEMP/makepad-target/debug/t3-code-ls-makepad-input" --proof
       - name: Build the supported retained application server
         run: |
-          npm install --global pnpm@12.14.0 --ignore-scripts --no-audit --no-fund
+          npm install --global pnpm@12.30.1 --ignore-scripts --no-audit --no-fund
           pnpm install --frozen-lockfile
           pnpm --dir apps/web run build
           T3_CODE_LS_IMPLEMENTATION=upstream pnpm --dir apps/server run build:bundle
@@ -102,19 +102,19 @@ jobs:
       VP_REMOTE_CACHE: "off"
       VP_REMOTE_CACHE_URL: ""
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "26.12.1"
+          node-version: "26.15.1"
           architecture: x64
       - name: Cross-build the locked arm64 candidate without executing it
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
-          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-darwin
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-darwin
           export CARGO_HOME="$RUNNER_TEMP/makepad-cross-cargo"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/makepad-cross-target"
           SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
@@ -126,8 +126,8 @@ jobs:
           stage="$RUNNER_TEMP/makepad-arm64-build"
           trap 'rm -rf "$stage" "$CARGO_HOME" "$CARGO_TARGET_DIR" "$RUNNER_TEMP/makepad-server-monitor" "$RUNNER_TEMP/makepad-server-inspect"' EXIT
           mkdir -p "$stage"
-          cargo +1.99.1 fetch --locked --target "$target" --manifest-path "$manifest"
-          MAKEPAD_PACKAGE_DIR=. cargo +1.99.1 build --locked --offline --target "$target" --manifest-path "$manifest"
+          cargo +1.100.1 fetch --locked --target "$target" --manifest-path "$manifest"
+          MAKEPAD_PACKAGE_DIR=. cargo +1.100.1 build --locked --offline --target "$target" --manifest-path "$manifest"
           binary="$CARGO_TARGET_DIR/$target/debug/t3-code-ls-makepad-input"
           test "$(lipo -archs "$binary")" = arm64
           install -m 0755 "$binary" "$stage/t3-code-ls-makepad-input"
@@ -157,27 +157,27 @@ jobs:
             pnpm-lock.yaml toolchain.lock.json > "$stage/source.sha256"
           {
             git rev-parse HEAD 'HEAD^{tree}'
-            printf '%s\n' 'bootstrap Rust 1.99.1; not packaged Lustr/BlueFe qualification' \
+            printf '%s\n' 'bootstrap Rust 1.100.1; not packaged Lustr/BlueFe qualification' \
               'build-only; no native input, snapshot or history execution' \
               'Makepad 888d1b501ff41d0084ddd5417446b7341d5f873e; MIT' \
               'Stage executable-relative resources from the pinned Makepad Git object on the runtime host.'
-            rustc +1.99.1 -vV
-            cargo +1.99.1 -V
-            shasum -a 256 "$(rustc +1.99.1 --print sysroot)/lib/rustlib/$target/lib/"libstd-*.rlib
+            rustc +1.100.1 -vV
+            cargo +1.100.1 -V
+            shasum -a 256 "$(rustc +1.100.1 --print sysroot)/lib/rustlib/$target/lib/"libstd-*.rlib
             xcrun clang --version
-            shasum -a 256 "$(rustup which --toolchain 1.99.1 rustc)"
+            shasum -a 256 "$(rustup which --toolchain 1.100.1 rustc)"
             xcodebuild -version
             xcrun --sdk macosx --show-sdk-version
             sw_vers
             otool -L "$binary"
           } > "$stage/identity.txt"
-          cargo +1.99.1 tree --locked --offline --target "$target" \
+          cargo +1.100.1 tree --locked --offline --target "$target" \
             --manifest-path "$manifest" --prefix none > "$stage/dependencies.txt"
           # Supported retained upstream CLI package, cross-built on free Intel.
-          cargo +1.99.1 build --locked --release --target "$target" --manifest-path native/resource-monitor/Cargo.toml
+          cargo +1.100.1 build --locked --release --target "$target" --manifest-path native/resource-monitor/Cargo.toml
           mkdir "$RUNNER_TEMP/makepad-server-monitor"
           install -m 0755 "$CARGO_TARGET_DIR/$target/release/t3-resource-monitor" "$RUNNER_TEMP/makepad-server-monitor/"
-          npm install --global pnpm@12.14.0 --ignore-scripts --no-audit --no-fund
+          npm install --global pnpm@12.30.1 --ignore-scripts --no-audit --no-fund
           pnpm install --frozen-lockfile
           pnpm --dir apps/web run build
           pnpm exec node apps/server/scripts/cli.ts build --verbose
@@ -233,7 +233,7 @@ jobs:
           JS
           printf '%s\n' 'Intel package staging only; no ARM64 server or window execution' \
             'stock denominator 28706aceb6fb3babf2cbae0dc0c3edd93b9b6d5f' \
-            'Node 26.12.1; pnpm 12.14.0; esbuild 0.28.2; explicit upstream SQLite' >> "$stage/identity.txt"
+            'Node 26.15.1; pnpm 12.30.1; esbuild 0.28.2; explicit upstream SQLite' >> "$stage/identity.txt"
           cat > "$stage/verify-package.sh" <<'VERIFY'
           #!/bin/bash
           set -euo pipefail
@@ -269,7 +269,7 @@ jobs:
           makepad_source=$(cd "$1" && pwd)
           node=$2
           [[ "$node" = /* ]]
-          test "$("$node" --version)" = v26.12.1
+          test "$("$node" --version)" = v26.15.1
           test "$("$node" -p 'process.platform + "-" + process.arch')" = darwin-arm64
           scratch=$(mktemp -d)
           trap 'rm -rf "$scratch"' EXIT

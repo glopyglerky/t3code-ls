@@ -14,7 +14,7 @@ Performance is compared with pinned stock upstream T3 Code. The current fork is 
 
 ## Build and run the hybrid application
 
-Use Node `26.12.1` and pnpm `12.14.0`, matching the inherited workspace. Install the pinned Linux GNU x86_64 compiler package into a new directory outside the checkout:
+Use Node `26.15.1` and pnpm `12.30.1`, matching the inherited workspace. Install the pinned Linux GNU x86_64 compiler package into a new directory outside the checkout:
 
 ```sh
 T3_CODE_LS_TOOLCHAIN="$(node tools/install-toolchain.mjs --destination /absolute/path/t3code-ls-toolchain)"
