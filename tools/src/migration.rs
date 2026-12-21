@@ -3,7 +3,11 @@ use crate::{Result, output};
 use serde_json::Value;
 use std::{collections::BTreeMap, collections::BTreeSet, fs, path::Path, process::Command};
 
+// The historical recovery ID remains the provenance key for source accounting.
+// Require identical protected trees on both sides of the removal in reachable history.
 const RECOVERY_COMMIT: &str = "d29a94f3a175eac1f26c548023fedd8695cedfaf";
+const BEFORE_REMOVAL: &str = "9acfa62cad6bec006a22791f4db5f1287c7b6a91";
+const AFTER_RESTORATION: &str = "2054cb9e60e85c6d862032aa7a5ca2705703daf2";
 const RECOVERY_UPSTREAM: &str = "521ac7c218b3faa74281fb72fc36ce74a0951fb3";
 const TARGETS: &[&str] = &[
     "linux-x64",
@@ -252,8 +256,26 @@ fn history_revisions(map: &Value) -> Result<Vec<&str>> {
     Ok(revisions)
 }
 
+fn verify_recovery(
+    before: &BTreeMap<String, String>,
+    restored: &BTreeMap<String, String>,
+) -> Result<()> {
+    if before.is_empty() || before != restored {
+        return Err("protected source paths and blobs differ across recovery checkpoints".into());
+    }
+    Ok(())
+}
+
 fn source_history(root: &Path, map: &Value) -> Result<SourceHistory> {
-    let recovery = source_tree(root, RECOVERY_COMMIT)?;
+    let checkpoints = &map["recovery_checkpoints"];
+    if text(checkpoints, "before_removal")? != BEFORE_REMOVAL
+        || text(checkpoints, "after_restoration")? != AFTER_RESTORATION
+    {
+        return Err("port map must retain both immutable recovery checkpoints".into());
+    }
+    let recovery = source_tree(root, BEFORE_REMOVAL)?;
+    let restored = source_tree(root, AFTER_RESTORATION)?;
+    verify_recovery(&recovery, &restored)?;
     let snapshots = history_revisions(map)?
         .into_iter()
         .map(|revision| Ok((revision.to_owned(), source_tree(root, revision)?)))
@@ -696,6 +718,18 @@ mod tests {
             .iter()
             .map(|path| ((*path).to_owned(), BLOB.to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn recovery_requires_the_same_nonempty_paths_and_blobs() {
+        let before = files(&[OLD]);
+        verify_recovery(&before, &before).unwrap();
+        assert!(verify_recovery(&files(&[]), &files(&[])).is_err());
+        assert!(verify_recovery(&before, &files(&[NEW])).is_err());
+        assert!(verify_recovery(&before, &files(&[OLD, NEW])).is_err());
+        let mut changed = before.clone();
+        changed.insert(OLD.to_owned(), NEXT.to_owned());
+        assert!(verify_recovery(&before, &changed).is_err());
     }
 
     fn removal() -> Value {

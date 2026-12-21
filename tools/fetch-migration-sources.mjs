@@ -7,6 +7,8 @@ import * as NodeURL from "node:url";
 
 const initialUpstream = "521ac7c218b3faa74281fb72fc36ce74a0951fb3";
 const recoveryCommit = "d29a94f3a175eac1f26c548023fedd8695cedfaf";
+const beforeRemoval = "9acfa62cad6bec006a22791f4db5f1287c7b6a91";
+const afterRestoration = "2054cb9e60e85c6d862032aa7a5ca2705703daf2";
 const upstreamRemote = "https://github.com/pingdotgg/t3code.git";
 
 function assert(condition, message) {
@@ -16,6 +18,9 @@ function assert(condition, message) {
 export function planMigrationFetches(map, lock) {
   assert(map?.schema_version === 1 && lock?.schema_version === 1, "Unsupported migration source schema");
   assert(map.recovery_commit === recoveryCommit, "Migration source recovery commit must remain immutable");
+  assert(map.recovery_checkpoints?.before_removal === beforeRemoval &&
+    map.recovery_checkpoints?.after_restoration === afterRestoration,
+    "Migration recovery checkpoints must remain immutable");
   assert(lock.upstream?.repository === "pingdotgg/t3code", "Unexpected upstream source repository");
   const history = map.source_history;
   assert(Array.isArray(history) && history.length > 0, "Migration source history must be nonempty");
@@ -33,7 +38,8 @@ export function planMigrationFetches(map, lock) {
 
   return [
     ...history.map((commit) => ({ remote: upstreamRemote, commit })),
-    { remote: "origin", commit: recoveryCommit },
+    { remote: "origin", commit: beforeRemoval },
+    { remote: "origin", commit: afterRestoration },
   ];
 }
 
@@ -48,7 +54,7 @@ if (process.argv[1] && NodeURL.pathToFileURL(NodePath.resolve(process.argv[1])).
         "fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", remote, commit,
       ], { cwd: repository, stdio: "inherit", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     }
-    console.log(`Fetched ${plan.length - 1} immutable upstream revisions and the recovery source.`);
+    console.log(`Fetched ${plan.length - 2} immutable upstream revisions and both recovery checkpoints.`);
   } catch (error) {
     console.error(`Migration source fetch failed: ${error.message}`);
     process.exitCode = 1;

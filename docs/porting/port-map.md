@@ -40,9 +40,16 @@ original UI and lifecycle even when its server uses Rust.
 ## `check-source`
 
 Run `t3code-ls-tools check-source` through the pinned application toolchain. The
-checkout must include Git objects for the immutable recovery commit
-`d29a94f3a175eac1f26c548023fedd8695cedfaf` and every integrated upstream revision
-in `port-map.json`'s `source_history`. Run `node tools/fetch-migration-sources.mjs`
+checkout must include both immutable `recovery_checkpoints` and every integrated
+upstream revision in `port-map.json`'s `source_history`. The historical recovery
+ID `d29a94f3a175eac1f26c548023fedd8695cedfaf` remains in the provenance records.
+The remote no longer serves that object. The guard reads the [pre-removal
+checkpoint](https://github.com/glopyglerky/t3code-ls/commit/9acfa62cad6bec006a22791f4db5f1287c7b6a91)
+and the [restoration of 7,221 files](https://github.com/glopyglerky/t3code-ls/commit/2054cb9e60e85c6d862032aa7a5ca2705703daf2).
+It requires the same 7,396 protected paths and blob IDs at both commits before
+checking the working application.
+
+Run `node tools/fetch-migration-sources.mjs`
 to obtain the same exact objects as CI. This fetch does not resolve moving
 branches or the detected nightly. New files must be staged before a local check
 because the check verifies tracked product source.
