@@ -33,6 +33,7 @@ import {
 } from "playwright";
 import { nativeExecutable } from "@t3tools/shared/nativeExecutable";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "../../server/src/cloud/serviceProtocol.ts";
 import { durableTextPrefix } from "../../server/scripts/dev-replay-agent.ts";
 import { denyThreadLinkWasm, verifyThreadNavigation } from "./hybrid-client-thread-navigation.ts";
 import { prepareSavedHistory, importSavedHistory, verifySavedHistory } from "./hybrid-client-history.ts";
@@ -78,7 +79,7 @@ type ComposerStopRequest = {
 type OwnedApplication = {
   pid: number;
   pairingUrl: string;
-  stop: (target?: "group" | "server") => Promise<void>;
+  stop: (target?: "group" | "server" | "crash") => Promise<void>;
 };
 type InterruptedShowcase = ReplayTurnIdentity & {
   threadId: string;
@@ -182,6 +183,8 @@ const decodeSnapshot = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadDetailSnapshot),
 );
 const mode = process.argv[3] ?? "both";
+const crashRestart = process.env.T3_CODE_LS_CRASH_RESTART_PROOF === "true";
+Assert.ok(!crashRestart || (bundledClient && mode === "native"), "Crash proof requires the native bundle");
 const proofArgument = process.argv[2];
 
 if (
@@ -442,7 +445,7 @@ async function startApplication(
     });
   }
 
-  const stop = async (target: "group" | "server" = "group") => {
+  const stop = async (target: "group" | "server" | "crash" = "group") => {
     if (stopping) return;
     stopping = true;
     const signal = (value: NodeJS.Signals, recipient: number) => {
@@ -452,7 +455,7 @@ async function startApplication(
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
     };
-    signal("SIGTERM", target === "server" ? pid : -pid);
+    signal(target === "crash" ? "SIGKILL" : "SIGTERM", target === "server" ? pid : -pid);
     let killed = false;
     const killTimer = setTimeout(() => {
       killed = true;
@@ -467,6 +470,7 @@ async function startApplication(
     });
     try {
       await Promise.race([exited, deadline]);
+      if (target === "crash") Assert.equal(child.signalCode, "SIGKILL");
       if (target === "server") {
         Assert.equal(killed, false, "The server must close without the process-group backstop");
       }
@@ -2295,6 +2299,63 @@ async function verifyFileEditor(page: Page, workspace: string, writes: EventEmit
   return { path: tasksFile, confirmedEdits: 2, externalChangePreserved: true, draftPreserved: true };
 }
 
+function killOwnedDatabaseWriter(parent: number, executable: string, databasePath: string): void {
+  const children = ChildProcess.spawnSync("ps", ["-o", "pid=", "--ppid", String(parent)], {
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  Assert.ifError(children.error);
+  Assert.equal(children.status, 0, children.stderr);
+  const writers = children.stdout.split(/\s+/u).filter((pid) => {
+    if (!/^\d+$/u.test(pid)) return false;
+    try {
+      const args = NodeFS.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      return (
+        args.length === 4 &&
+        ["local", "initialize-local"].includes(args[1]!) &&
+        args[2] === databasePath &&
+        NodeFS.readlinkSync(`/proc/${pid}/exe`) === executable
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  });
+  Assert.equal(writers.length, 1, "Expected one native writer child of the fixture server");
+  process.kill(Number(writers[0]), "SIGKILL");
+}
+
+function assertBundledPreflight(
+  stateDirectory: string,
+  databasePath: string,
+  expected: "blocked" | "ready",
+): void {
+  const result = ChildProcess.spawnSync(
+    process.execPath,
+    [
+      "apps/server/dist/bin.mjs",
+      "__service-preflight",
+      "--database-path",
+      databasePath,
+      "--launcher-protocol",
+      String(SERVICE_LAUNCHER_PROTOCOL),
+    ],
+    {
+      cwd: repoRoot,
+      env: { PATH: process.env.PATH, HOME: stateDirectory, T3_CODE_LS_IMPLEMENTATION: "native" },
+      encoding: "utf8",
+      timeout: 15_000,
+    },
+  );
+  Assert.ifError(result.error);
+  Assert.equal(result.status, 0, result.stderr);
+  const preflight = JSON.parse(result.stdout) as Record<string, unknown>;
+  Assert.equal(preflight.status, expected, JSON.stringify(preflight));
+  Assert.equal(typeof preflight.version, "string");
+  if (expected === "blocked") Assert.equal(preflight.code, "recovery_required");
+  else Assert.equal(preflight.launcherProtocol, SERVICE_LAUNCHER_PROTOCOL);
+}
+
 function textRevisionIdentity(stateDirectory: string, initialize = false, layout: "full" | "compact" = "compact") {
   const executable = NodePath.join(repoRoot, "apps/server/dist/native-bin/t3-code-ls-db");
   const databasePath = NodePath.join(stateDirectory, "userdata", "statev2.omdb");
@@ -2698,6 +2759,12 @@ async function exercise(implementation: Implementation, byteProfile?: "full" | "
     threadUrl: null as string | null,
     turnIdentity: null as ReplayTurnIdentity | null,
     interrupted: null as InterruptedShowcase | null,
+    crashRecovery: null as {
+      generation: ReturnType<typeof textRevisionIdentity>;
+      dirtyPreflight: "recovery_required";
+      dirtyDatabaseUnchanged: true;
+      recoveredPreflight: "ready" | null;
+    } | null,
     capturedApproval: null as Awaited<ReturnType<typeof acceptCapturedApproval>> | null,
     approvalReceipt: null as ReturnType<typeof inspectNativeApprovalReceipt> | null,
     launchReceipt: null as ReturnType<typeof inspectNativeLaunchReceipt> | null,
@@ -3457,8 +3524,29 @@ async function exercise(implementation: Implementation, byteProfile?: "full" | "
     completed("Reconnected after a client reload with the same completed thread");
 
     starting("owned server restart");
-    await application.stop();
-    inspectPersistence("closed-before-restart", true);
+    const databasePath = NodePath.join(stateDirectory, "userdata", "statev2.omdb");
+    const layout = proof.textRevisionProfile === null ? "full" : "compact";
+    if (crashRestart) {
+      const generation = textRevisionIdentity(stateDirectory, false, layout);
+      const db = NodePath.join(repoRoot, "apps/server/dist/native-bin/t3-code-ls-db");
+      killOwnedDatabaseWriter(application.pid, db, databasePath);
+      await application.stop("crash");
+      const hash = () =>
+        NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(databasePath)).digest("hex");
+      const dirtyHash = hash();
+      assertBundledPreflight(stateDirectory, databasePath, "blocked");
+      Assert.equal(hash(), dirtyHash, "Update preflight must leave the dirty database untouched");
+      proof.crashRecovery = {
+        generation,
+        dirtyPreflight: "recovery_required",
+        dirtyDatabaseUnchanged: true,
+        recoveredPreflight: null,
+      };
+      completed("Verified read-only preflight refusal after killing the owned writer and server");
+    } else {
+      await application.stop();
+      inspectPersistence("closed-before-restart", true);
+    }
     application = await startApplication(
       implementation,
       stateDirectory,
@@ -3489,6 +3577,16 @@ async function exercise(implementation: Implementation, byteProfile?: "full" | "
     });
     Assert.equal(page.url(), proof.threadUrl);
     inspectPersistence("server-restart");
+    if (proof.crashRecovery) {
+      Assert.deepEqual(textRevisionIdentity(stateDirectory, false, layout), proof.crashRecovery.generation);
+      assertBundledPreflight(stateDirectory, databasePath, "ready");
+      proof.crashRecovery.recoveredPreflight = "ready";
+      await page.goto(proof.interrupted.threadUrl, { waitUntil: "domcontentloaded" });
+      await verifyInterruptedShowcase(page, proof.interrupted);
+      await page.goto(proof.threadUrl, { waitUntil: "domcontentloaded" });
+      await assertCompleted(page, threadId, turnIdentity);
+      completed("Verified native generation, preflight, and both turns after crash recovery");
+    }
     if (launchReceiptProof) {
       Assert.equal(implementation, "native");
       const selected = launches.filter((launch) => launch.threadId === threadId);
@@ -3854,7 +3952,7 @@ async function exercise(implementation: Implementation, byteProfile?: "full" | "
       completed("Recovered the unsent draft and preserved the newer save from another tab");
     }
     if (implementation === "native") {
-      Assert.equal(proof.persistence.length, 4);
+      Assert.equal(proof.persistence.length, crashRestart ? 3 : 4);
       completed(
         "Verified canonical omdb rows and event heads through read-only native inspection, with no application SQLite files",
       );
