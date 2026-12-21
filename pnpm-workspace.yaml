@@ -126,7 +126,7 @@ overrides:
   dbus-next: 0.10.2
   node-pty: 1.2.0-beta.15
   react-native-gesture-handler: 3.5.0
-  react-native-reanimated: 4.7.1
+  react-native-reanimated: 4.8.1
   react-native-keyboard-controller: 1.23.0
   # 6.1.1 cannot build Android: it downloads PDFium from a release asset that was never published.
   react-native-pdf-jsi: 6.2.2
@@ -246,7 +246,7 @@ patchedDependencies:
   expo-widgets@58.0.34: patches/expo-widgets@58.0.34.patch
   # Android: an RNHostView without a scrolling descendant (an app bar's buttons) is no longer the
   # scroll target a Material bottom sheet picks, so sheet content can sit below its header.
-  "@expo/ui@58.0.27": patches/@expo__ui@58.0.27.patch
+  "@expo/ui@58.2.0": patches/@expo__ui@58.2.0.patch
   "@ff-labs/fff-node@0.11.0": patches/@ff-labs__fff-node@0.11.0.patch
   # Exports the dependency-light subpaths mobile and the web diff parser import, and makes find
   # cover folded files and collapsed context (onRevealSearchMatch).
@@ -259,7 +259,7 @@ patchedDependencies:
   react-native-gesture-handler@3.5.0: patches/react-native-gesture-handler@3.5.0.patch
   # Screens v5 stack, split and tab screens leave at once, like legacy screens. Exiting animations
   # inside one otherwise hold its removal for a later mount, after its stack has moved on.
-  react-native-reanimated@4.7.1: patches/react-native-reanimated@4.7.1.patch
+  react-native-reanimated@4.8.1: patches/react-native-reanimated@4.8.1.patch
   react-native-keyboard-controller@1.23.0: patches/react-native-keyboard-controller@1.23.0.patch
   # Android: a nested WebView hands a vertical drag to its scrolling parent at the page's edge.
   react-native-webview@14.0.1: patches/react-native-webview@14.0.1.patch

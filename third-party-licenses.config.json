@@ -583,6 +583,30 @@
       }
     },
     {
+      "license": "MIT",
+      "name": "flow-estree",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
+      }
+    },
+    {
+      "license": "MIT",
+      "name": "flow-parser",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
+      }
+    },
+    {
+      "license": "MIT",
+      "name": "hermes-compiler",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
+      }
+    },
+    {
       "repositoryUrl": "https://github.com/facebook/metro",
       "generatedNotice": {
         "licenseId": "MIT",
