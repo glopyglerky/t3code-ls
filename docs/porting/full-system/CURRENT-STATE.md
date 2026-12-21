@@ -124,9 +124,9 @@ The map lists both `README.md` and `AGENTS.md` as persistence adapter inputs, so
 
 The current hybrid workflow triggers on pushes to `main`, `codex/t3code-ls-hybrid-*` and `ci/*`, plus manual dispatch; it has no `pull_request` trigger. A documentation PR's existence alone does not prove a workflow ran. Publication and qualification should report the actual observed result. [Source: hybrid.yml][hybrid].
 
-## Existing PR 1
+## Provider integration from PR 1
 
-[PR 1][pr1] was observed open and draft, with head `d456f1cc05f01e6a26098e0f34bb6686d694a551` on `codex/t3-code-ls-provider-session-20261108`. Its body describes an opt-in provider subprocess and explicitly disclaims full application/mobile qualification. Its changed paths use the earlier `native/t3-code-ls` layout and a `nativeCodexProcess.ts` selector. The current pinned main has a later mapped provider route through `CodexAppServerProcess.ts` and the root Rust workspace. It should be treated as historical, unmerged work to reconcile separately, not as acceptance evidence or a dependency that the documentation PR silently absorbs. [Sources: PR 1][pr1], [current provider selector][codex-process], [Cargo.toml][cargo], [port-map.json][map].
+[PR 1][pr1] introduced opt-in native Codex discovery and sessions in the early `native/t3-code-ls` layout. The integrated implementation uses [CodexAppServerProcess.ts][codex-process] and the [root Rust workspace][cargo]. Discovery and sessions share the selector. The adapter passes the effective environment to the native process and refuses an invalid explicit selection. [Provider checks](../../../tools/check-provider-adapter.mjs) cover PATH resolution, HOME and CODEX_HOME, argument handling, and launch failures. See the [port map][map] for the scope of platform evidence.
 
 ## Source links
 

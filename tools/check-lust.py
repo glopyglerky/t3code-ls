@@ -73,7 +73,9 @@ def source_hashes() -> dict[str, str]:
               ROOT / "tools/server-test-runtime/package.json",
               ROOT / "tools/server-test-runtime/package-lock.json",
               ROOT / "upstream.lock.json", Path(__file__).resolve(), PIN_FILE]
-    files += [REPO / "apps/server/src/orchestration-v2/NativeDispatchFacts.ts",
+    files += [REPO / "apps/server/src/provider/CodexProvider.ts",
+              REPO / "apps/server/src/provider/CodexAppServerProcess.ts",
+              REPO / "apps/server/src/orchestration-v2/NativeDispatchFacts.ts",
               REPO / "apps/server/src/orchestration-v2/NativeDispatchPolicy.ts",
               REPO / "apps/server/src/orchestration-v2/NativeCommandPolicy.ts",
               REPO / "apps/server/src/orchestration-v2/NativeGuestShare.ts",
