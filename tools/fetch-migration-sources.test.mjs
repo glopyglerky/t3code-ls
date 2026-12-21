@@ -8,6 +8,8 @@ import { planMigrationFetches } from "./fetch-migration-sources.mjs";
 
 const initial = "521ac7c218b3faa74281fb72fc36ce74a0951fb3";
 const recovery = "d29a94f3a175eac1f26c548023fedd8695cedfaf";
+const beforeRemoval = "9acfa62cad6bec006a22791f4db5f1287c7b6a91";
+const afterRestoration = "2054cb9e60e85c6d862032aa7a5ca2705703daf2";
 const integrated = "b".repeat(40);
 const detected = "c".repeat(40);
 
@@ -15,6 +17,7 @@ function fixture(history = [initial, integrated]) {
   return {
     map: {
       schema_version: 1, recovery_commit: recovery,
+      recovery_checkpoints: { before_removal: beforeRemoval, after_restoration: afterRestoration },
       source_history: history, integrated_upstream_commit: integrated,
     },
     lock: {
@@ -31,7 +34,8 @@ NodeTest.test("fetch plan contains all integrated history and recovery, never th
   NodeAssert.deepEqual(planMigrationFetches(map, lock), [
     { remote: "https://github.com/pingdotgg/t3code.git", commit: initial },
     { remote: "https://github.com/pingdotgg/t3code.git", commit: integrated },
-    { remote: "origin", commit: recovery },
+    { remote: "origin", commit: beforeRemoval },
+    { remote: "origin", commit: afterRestoration },
   ]);
   NodeAssert.equal(JSON.stringify({ map, lock }), before);
 });
@@ -40,7 +44,7 @@ NodeTest.test("the initial single-revision history remains valid", () => {
   const { map, lock } = fixture([initial]);
   map.integrated_upstream_commit = initial;
   lock.upstream.commit = initial;
-  NodeAssert.equal(planMigrationFetches(map, lock).length, 2);
+  NodeAssert.equal(planMigrationFetches(map, lock).length, 3);
 });
 
 NodeTest.test("malformed, moving, duplicate and incomplete source histories fail", () => {
@@ -66,6 +70,9 @@ NodeTest.test("final history revision must match both integration records", () =
 NodeTest.test("recovery identity, source repository and schemas cannot be redirected", () => {
   for (const modify of [
     (map) => { map.recovery_commit = integrated; },
+    (map) => { delete map.recovery_checkpoints; },
+    (map) => { map.recovery_checkpoints.before_removal = afterRestoration; },
+    (map) => { map.recovery_checkpoints.after_restoration = beforeRemoval; },
     (map) => { map.schema_version = 2; },
     (_map, lock) => { lock.schema_version = 2; },
     (_map, lock) => { lock.upstream.repository = "another/repo"; },
@@ -109,7 +116,8 @@ NodeTest.test("the CLI validates the entire plan before issuing immutable git fe
     NodeAssert.deepEqual(calls, [
       ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", "https://github.com/pingdotgg/t3code.git", initial],
       ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", "https://github.com/pingdotgg/t3code.git", integrated],
-      ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", recovery],
+      ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", beforeRemoval],
+      ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", afterRestoration],
     ]);
   } finally {
     NodeFS.rmSync(directory, { recursive: true, force: true });

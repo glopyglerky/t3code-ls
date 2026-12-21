@@ -4,7 +4,6 @@ import {
   type EnvironmentId as EnvironmentIdType,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
   type ThreadId as ThreadIdType,
 } from "@t3tools/contracts";
@@ -35,9 +34,13 @@ import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   isAuthorizationFailure,
   request,
-  subscribeDynamic,
+  subscribeThread,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import {
+  threadMessageTextVersion,
+  type DecodedThreadStreamItem as OrchestrationV2ThreadStreamItem,
+} from "../rpc/threadMessageText.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
@@ -297,6 +300,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
   const applyLock = yield* Semaphore.make(1);
+  // A stream defect parks the subscription until something resubscribes it.
+  const resubscribes = yield* Queue.unbounded<void>();
+  // Ancestor commits can replace the view at the same child sequence and cursor.
+  let historyGeneration = 0;
+  let historyRefreshPending = false;
   // Save only completed data/cursor updates. A canceled scope must not cache
   // a cursor whose event has not reached the data yet.
   const announceRequests = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
@@ -441,14 +449,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     options?: {
       readonly resetHistory?: boolean;
       readonly history?: ThreadHistoryMeta;
+      readonly snapshotSequence?: number;
     },
   ) {
     const waiting = yield* Ref.get(awaitingCompletion);
-    const sequence = yield* SubscriptionRef.get(lastSequence);
+    const snapshotSequence = options?.snapshotSequence;
+    const sequence = snapshotSequence ?? (yield* SubscriptionRef.get(lastSequence));
+    if (snapshotSequence !== undefined) {
+      historyGeneration += 1;
+      historyRefreshPending = false;
+    }
     // Atomic with concurrent history meta updates: never get-then-set the whole
     // state when only the projection changes. Bounded installs pass history so
     // projection + cursor persist together in one enqueue.
-    const next = yield* SubscriptionRef.updateAndGet(state, (previous) => {
+    const publish = SubscriptionRef.updateAndGet(state, (previous) => {
       const history =
         options?.history !== undefined
           ? options.history
@@ -468,14 +482,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         sequence,
       };
     });
+    const next =
+      snapshotSequence === undefined
+        ? yield* publish
+        : yield* Effect.uninterruptible(
+            publish.pipe(Effect.tap(() => SubscriptionRef.set(lastSequence, snapshotSequence))),
+          );
     // Active projections can update many times per second and retain large tool
     // payloads. Persist once the run settles so cache encoding stays off the
     // streaming path. Progressive meta rides along when the window is incomplete.
     if (shouldPersistThread(thread, next.history)) {
-      const snapshotSequence = yield* SubscriptionRef.get(lastSequence);
       yield* queuePersist(
         snapshotToPersist(
-          snapshotSequence,
+          sequence,
           thread,
           next.history,
           yield* Ref.get(acceptsBoundedSocketSnapshots),
@@ -491,6 +510,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }));
 
   const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
+    historyGeneration += 1;
+    historyRefreshPending = false;
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.set(state, {
       data: Option.none(),
@@ -541,8 +562,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       );
     }
     if (sequence === appliedSequence) return;
-    yield* SubscriptionRef.set(lastSequence, sequence);
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) {
+      yield* SubscriptionRef.set(lastSequence, sequence);
+      return;
+    }
 
     const waiting = yield* Ref.get(awaitingCompletion);
     // Apply against the latest projection/history in one update so a concurrent
@@ -621,6 +644,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         return [result, result._tag === "noop" ? current : { ...current, sequence }];
       },
     );
+    yield* SubscriptionRef.set(lastSequence, sequence);
 
     if (result._tag === "delete") {
       yield* setDeleted();
@@ -639,9 +663,82 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }
   });
 
+  const refreshHistoryLocked = Effect.fn("EnvironmentThreadState.refreshHistory")(function* () {
+    const current = yield* SubscriptionRef.get(state);
+    if (
+      !canLoadHistory ||
+      current.status === "deleted" ||
+      Option.isNone(current.data) ||
+      current.data.value.thread.forkedFrom?.type !== "run"
+    )
+      return;
+
+    historyGeneration += 1;
+    historyRefreshPending = true;
+
+    const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+    if (Option.isNone(prepared)) {
+      yield* Queue.offer(resubscribes, undefined);
+      return;
+    }
+    const fresh = yield* snapshotLoader.load(prepared.value, threadId);
+    if (
+      fresh._tag !== "present" ||
+      fresh.history === undefined ||
+      fresh.snapshot.snapshotSequence < (yield* SubscriptionRef.get(lastSequence))
+    ) {
+      // The next run-fork subscription asks for a bounded snapshot. The live
+      // child cursor itself cannot tell us whether inherited history is current.
+      yield* Queue.offer(resubscribes, undefined);
+      return;
+    }
+
+    let projection = fresh.snapshot.projection;
+    let history: ThreadHistoryMeta = {
+      ...EMPTY_THREAD_HISTORY_META,
+      ...fresh.history,
+      latestLocalTurnOrdinal: fresh.history.latestLocalTurnOrdinal ?? null,
+    };
+    const oldest = current.history.expanded
+      ? current.data.value.visibleTurnItems.find((row) => row.visibility !== "synthetic")
+      : undefined;
+    if (
+      fresh.historyViewRevision !== undefined &&
+      oldest !== undefined &&
+      history.historyCursor !== null &&
+      Option.isSome(httpClient)
+    ) {
+      const anchor = oldest.item;
+      const page = yield* fetchEnvironmentThreadHistoryPage({
+        prepared: prepared.value,
+        threadId,
+        cursor: history.historyCursor,
+        throughEntryId: "messageId" in anchor ? anchor.messageId ?? anchor.id : anchor.id,
+        view: undefined,
+        signer: dpopSigner,
+        remoteAuthorization,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.option);
+      // An ancestor can commit between reads while the child replay sequence stays fixed.
+      if (
+        Option.isSome(page) &&
+        page.value.snapshotSequence === fresh.snapshot.snapshotSequence &&
+        page.value.historyViewRevision === fresh.historyViewRevision
+      ) {
+        projection = mergeOlderHistoryIntoProjection(projection, page.value.items);
+        history = applyHistoryPageMeta(history, page.value);
+      }
+    }
+    yield* setThread(projection, { history, snapshotSequence: fresh.snapshot.snapshotSequence });
+  });
+
   const applyItemLocked = Effect.fn("EnvironmentThreadState.applyItemLocked")(function* (
     item: OrchestrationV2ThreadStreamItem,
   ) {
+    if (item.kind === "history-invalidated") {
+      yield* refreshHistoryLocked();
+      return;
+    }
+
     if (item.kind === "synchronized") {
       yield* Ref.set(awaitingCompletion, false);
       yield* SubscriptionRef.update(state, (current) =>
@@ -653,7 +750,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }
 
     if (item.kind === "snapshot") {
-      yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);
       const hasProgressiveHistory =
         item.historyCursor !== undefined ||
         item.hasMoreHistory !== undefined ||
@@ -670,8 +766,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 expanded: false,
                 latestLocalTurnOrdinal: item.latestLocalTurnOrdinal ?? null,
               },
+              snapshotSequence: item.snapshotSequence,
             }
-          : { resetHistory: true },
+          : { resetHistory: true, snapshotSequence: item.snapshotSequence },
       );
       return;
     }
@@ -712,7 +809,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Option.getOrNull(latest.data)?.visibleTurnItems.find(
         (row) => row.sourceItemId === workAnchorId,
       )?.item.deferredWork?.cursor ?? null;
+    const requestGeneration = historyGeneration;
     const current = yield* SubscriptionRef.get(state);
+    if (historyRefreshPending) return { _tag: "busy" };
     const initialCursor =
       workAnchorId === undefined ? current.history.historyCursor : workCursor(current);
     if (
@@ -725,9 +824,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (workAnchorId === undefined && current.history.loading) return { _tag: "busy" };
     let requestCursor = initialCursor;
     const isCurrent = (latest: EnvironmentThreadState) =>
-      workAnchorId === undefined
+      historyGeneration === requestGeneration &&
+      (workAnchorId === undefined
         ? isActiveHistoryRequestCursor(requestCursor, latest.history)
-        : workCursor(latest) === requestCursor;
+        : workCursor(latest) === requestCursor);
     const staleResult = (
       latest: EnvironmentThreadState,
     ): ThreadHistoryController.ThreadHistoryLoadEarlierResult =>
@@ -736,6 +836,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         : { _tag: "noop" };
     if (workAnchorId === undefined)
       yield* patchHistoryMeta((history) =>
+        historyGeneration === requestGeneration &&
         isActiveHistoryRequestCursor(requestCursor, history)
           ? { ...history, loading: true, error: null }
           : history,
@@ -851,10 +952,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     });
     return yield* runLoad.pipe(
       Effect.onInterrupt(() =>
-        SubscriptionRef.update(state, (latest) => ({
-          ...latest,
-          history: clearActiveHistoryLoading(requestCursor, latest.history),
-        })),
+        SubscriptionRef.update(state, (latest) =>
+          historyGeneration === requestGeneration
+            ? { ...latest, history: clearActiveHistoryLoading(requestCursor, latest.history) }
+            : latest,
+        ),
       ),
     );
   });
@@ -974,8 +1076,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       (yield* Ref.get(socketOnlyOpen)) && Option.isNone((yield* SubscriptionRef.get(state)).data)
     );
   });
-  // A stream defect parks the subscription until something resubscribes it.
-  const resubscribes = yield* Queue.unbounded<void>();
   const markSynchronizing = Effect.gen(function* () {
     if (yield* Ref.get(resumingLive)) return;
     yield* SubscriptionRef.update(state, (current) =>
@@ -1001,8 +1101,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     never,
     EnvironmentSupervisor.EnvironmentSupervisor
   > =>
-    subscribeDynamic(
-      ORCHESTRATION_V2_WS_METHODS.subscribeThread,
+    subscribeThread(
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
         let current = yield* SubscriptionRef.get(state);
         // A delete event already cleared this thread. Park without opening the socket.
@@ -1052,7 +1151,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               // snapshots still go through applyItem (resetHistory).
               yield* applyLock.withPermits(1)(
                 Effect.gen(function* () {
-                  yield* SubscriptionRef.set(lastSequence, httpResult.snapshot.snapshotSequence);
                   const history: ThreadHistoryMeta =
                     httpResult.history !== undefined
                       ? {
@@ -1064,7 +1162,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                           latestLocalTurnOrdinal: httpResult.history.latestLocalTurnOrdinal ?? null,
                         }
                       : EMPTY_THREAD_HISTORY_META;
-                  yield* setThread(httpResult.snapshot.projection, { history });
+                  yield* setThread(httpResult.snapshot.projection, {
+                    history,
+                    snapshotSequence: httpResult.snapshot.snapshotSequence,
+                  });
                   yield* remember;
                 }),
               );
@@ -1088,8 +1189,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
 
         const sequence = yield* SubscriptionRef.get(lastSequence);
-        const canResume = Option.isSome(current.data);
+        // A run fork includes mutable ancestor rows absent from its event stream.
+        // Its child replay watermark cannot validate that cached history view.
+        const canResume =
+          Option.isSome(current.data) && current.data.value.thread.forkedFrom?.type !== "run";
         const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
+        const textVersion = threadMessageTextVersion();
+        const serverAppends = Option.exists(config, (value) => value.threadMessageTextAppends === 1);
+        const serverSplices = Option.exists(config, (value) => value.threadMessageTextSplices === 1);
 
         return {
           threadId,
@@ -1098,12 +1205,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ...(acceptBoundedSnapshot
             ? {
                 acceptBoundedSnapshot: true as const,
+                ...(Option.exists(config, (value) => value.threadHistoryInvalidation === true)
+                  ? { acceptHistoryInvalidation: true as const }
+                  : {}),
                 acceptDeferredWork: true as const,
                 acceptCompactTurnItems: true as const,
                 acceptCompactIds: true as const,
               }
             : {}),
           acceptDedupedBodies: true as const,
+          ...(textVersion !== undefined && serverAppends
+            ? { messageTextAppends: textVersion === 2 && serverSplices ? 2 : 1 }
+            : {}),
         };
       }),
       {
@@ -1137,7 +1250,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ),
         ),
       ),
-      // A defect while applying items ends the stream; resubscribe for a fresh snapshot.
+      // A defect while applying items ends the stream. Resume from the last applied sequence.
       Effect.catchCause((cause) =>
         Cause.hasInterrupts(cause)
           ? Effect.interrupt

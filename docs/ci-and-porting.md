@@ -1,5 +1,7 @@
 # CI and the Rust porting queue
 
+[The full-system implementation guide](porting/full-system/README.md) maps the complete Rust product to dependency-ordered work and user-journey acceptance. The generated queue below still owns upstream-impact ordering, and the port map and receipts still own implementation/qualification state.
+
 Upstream `pingdotgg/t3code`'s default branch is trusted as working. CI qualifies our Rust replacements, their production adapters, and their integration with the retained application. It does not rerun the inherited application test suite or the client flow using only the original services.
 
 ## What each run checks
@@ -19,6 +21,16 @@ The qualification planner compares the current commit with a verified successful
 Full fork qualification covers the Rust workspace, production adapters, and the retained client with Rust services. Adapter checks use controlled fixtures and the trusted upstream implementation as a parity reference. The client flow checks onboarding, a provider approval and completed response, reload, and recovery after server restart. It uses no paid provider turns.
 
 Mapped component acceptance scripts have explicit executable requirements. CI builds those targets with the pinned compiler and runs changed scripts; a full qualification runs all mapped component checks. Unknown test mappings fail planning. Builds retain the verified compiler package and locked Cargo and pnpm dependency gates. Expensive jobs run only when selected.
+
+The CLI archive checks cover retained implementations on their target
+architectures. The Apple Silicon handoff builds and signs the archive on the
+Intel runner and retains the exact archive and smoke harness. The artifact
+from commit `ba8fdff9d` passed the retained smoke on arm64 macOS 27.0.
+It exercised session output, bundled HTTP and descriptor readiness, a Unicode
+prompt waiting for input with exit 2, and a failed turn with exit 1.
+[Apple Silicon archive build](https://github.com/glopyglerky/t3code-ls/actions/runs/45222227888)
+
+The `redb-persistence` port selects the native client flow when its mapped runtime changes. Its mapped storage checks still run in the native job. A platform acceptance receipt for an `omdb` route must record `"implementation": "omdb"` and satisfy the existing source, target, compiler and required-check rules.
 
 ## Reusing qualification
 
@@ -51,6 +63,27 @@ The integrated source can advance to an immutable default-branch commit before a
 
 The nightly checker compares Git ancestry as well as trees. An equal revision is current; an ancestor nightly is already integrated and creates no reverse-import or removal work. A newer or divergent nightly requires review. Complete tree differences remain in the report, and missing shallow ancestry fails explicitly. Nightly source locks retain their moved-tag and publication rollback checks. None of these reports changes the source pin or qualification.
 
+## Browser assistant text
+
+The opt-in Dioxus row renders bounded strong and emphasis spans from the
+selected thread. In the packaged Linux x64 Chromium run, the Unicode text
+was visible at stream sequence 27 and had the same assistant message ID
+after interruption and reopen at sequence 44. The unsent draft survived.
+The blocked-Wasm run rendered the same formatted text through the retained
+client. The hosted component check also covers selection and citations,
+replacement, and whole-message fallback for unsupported syntax.
+[Formatted timeline run](https://github.com/glopyglerky/t3code-ls/actions/runs/45233550668)
+
+## Packaged peer-link recovery
+
+The Linux archive fixture starts two servers with disposable omdb stores on
+loopback. It reads the linked environment through OAuth/MCP, verifies both
+identities after process restart, and checks that revocation survives reopening
+both stores. An incompatible endpoint received one descriptor probe and zero
+credential requests. Live Connect edge and additional platform checks remain
+open.
+[Packaged peer-link run](https://github.com/glopyglerky/t3code-ls/actions/runs/45228554914)
+
 ## Generate plans locally
 
 Run from the repository root. Reports must stay outside the source checkout.
@@ -68,4 +101,7 @@ For an already fetched upstream snapshot, replace `--fetch-default` with `--upst
 
 `ci_plan.py --offline` skips remote receipt lookup and plans full fork qualification. `--full` explicitly forces that scope even when reusable evidence exists. These commands write plans; the workflow executes the selected checks.
 
-The current integrated upstream pin is recorded in [upstream.lock.json](../upstream.lock.json). The [9e12eca1 integration](porting/default-9e12eca1.md) follows the [4c361199 integration](porting/default-4c361199.md) and adds Rust provider update verification. Application Rust still uses the pinned rustc-derived BlueFe package through Lustr's compatibility coordinator. Native Lust and platform retirement acceptance remain separately recorded in the [toolchain lock](../toolchain.lock.json) and [port map](../port-map.json).
+The current integrated upstream pin and integration report are recorded in [upstream.lock.json](../upstream.lock.json). Historical integration reports retain their original scope; a newer research or detection revision is not automatically integrated. Application Rust uses the pinned rustc-derived BlueFe package through Lustr's compatibility coordinator. Native Lust and platform retirement acceptance remain separately recorded in the [toolchain lock](../toolchain.lock.json) and [port map](../port-map.json).
+
+README and AGENTS navigation changes are currently mapped persistence inputs. The planner processes those mappings before its general Markdown exemption, so a documentation change there can select Rust/storage checks. Missing qualified ancestry can also widen scope. Keep the actual generated selection and run result; do not infer lightweight or successful CI from the document format or the existence of a PR.
+
