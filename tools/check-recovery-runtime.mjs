@@ -56,7 +56,9 @@ function succeeded(input) {
 
 function rejected(label, input, category = "invalid request", args = []) {
   const result = execute(input, args);
-  NodeAssert.ifError(result.error);
+  // The CLI can reject argv before the parent finishes writing the request.
+  // Keep checking the exit status and diagnostic, and propagate every other error.
+  if (args.length === 0 || result.error?.code !== "EPIPE") NodeAssert.ifError(result.error);
   NodeAssert.equal(result.status, 2, label);
   NodeAssert.equal(result.stdout, "", `${label}: failure exposed a partial response`);
   NodeAssert.equal(result.stderr, `t3-code-ls-recovery: ${category}\n`, label);

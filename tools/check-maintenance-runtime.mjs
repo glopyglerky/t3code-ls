@@ -21,7 +21,9 @@ function execute(input, args = []) {
     encoding: "utf8",
     maxBuffer: 16 * maximumBytes + 1024,
   });
-  NodeAssert.ifError(result.error);
+  // The CLI can reject argv before the parent finishes writing the request.
+  // Keep checking the exit status and diagnostic, and propagate every other error.
+  if (args.length === 0 || result.error?.code !== "EPIPE") NodeAssert.ifError(result.error);
   NodeAssert.equal(result.signal, null);
   return result;
 }

@@ -41,7 +41,9 @@ function execute(input, args = []) {
     maxBuffer: 20 * 1024 * 1024,
     timeout: 15_000,
   });
-  NodeAssert.ifError(result.error);
+  // The CLI can reject argv before the parent finishes writing the request.
+  // Keep checking the exit status and diagnostic, and propagate every other error.
+  if (args.length === 0 || result.error?.code !== "EPIPE") NodeAssert.ifError(result.error);
   NodeAssert.equal(result.signal, null);
   return result;
 }
