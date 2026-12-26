@@ -22,6 +22,18 @@ pub struct OwnerLock {
     replaced_during_acquire: bool,
 }
 
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can retain the open file description after
+        // our last close. Release our range before handing ownership to a new process.
+        // Closing the handles still releases the lock if explicit unlock fails.
+        let _ = self.file.unlock_range(
+            Bound::Included(SQLITE_PENDING_BYTE),
+            Bound::Excluded(SQLITE_PENDING_BYTE + 512),
+        );
+    }
+}
+
 impl OwnerLock {
     pub fn acquire(path: &Path) -> Result<Self> {
         Self::acquire_with(path, true)
@@ -274,5 +286,25 @@ pub async fn run(path: &Path) -> io::Result<()> {
         if count > 4096 {
             return Ok(());
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_drop_releases_lock_even_with_an_inherited_descriptor() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("test.owner");
+        let owner = OwnerLock::acquire(&path).unwrap();
+        // A concurrently spawned child can retain this description until exec.
+        let inherited = owner.identity.as_file().try_clone().unwrap();
+        assert!(matches!(OwnerLock::acquire(&path), Err(Error::WriterBusy)));
+        drop(owner);
+        let next = OwnerLock::acquire(&path).unwrap();
+        drop(inherited);
+        assert!(matches!(OwnerLock::acquire(&path), Err(Error::WriterBusy)));
+        drop(next);
     }
 }
