@@ -580,6 +580,70 @@ fn require_preserved(
     Ok(())
 }
 
+// A pnpm upgrade renames the patch even when the edits are identical. Only allow
+// explicit moves within one package. The integrated blob remains the source of truth.
+fn patch_package(path: &str) -> Option<&str> {
+    let (name, version) = path
+        .strip_prefix("patches/")?
+        .strip_suffix(".patch")?
+        .rsplit_once('@')?;
+    (!name.is_empty() && !name.contains('/') && version.starts_with(|c: char| c.is_ascii_digit()))
+        .then_some(name)
+}
+
+fn patch_content(text: &str) -> impl Iterator<Item = &str> {
+    // Git regenerates index IDs and hunk positions when rebasing. Retain file names,
+    // hunk boundaries, every edit and all context (including whitespace).
+    text.lines()
+        .filter(|line| !line.starts_with("index "))
+        .map(|line| if line.starts_with("@@ ") { "@@" } else { line })
+}
+
+fn preserved_patch_paths(
+    root: &Path,
+    map: &Value,
+    upstream: &BTreeMap<String, String>,
+    present: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let mut preserved = present.clone();
+    let mut destinations = BTreeSet::new();
+    let workspace = fs::read_to_string(root.join("pnpm-workspace.yaml"))?;
+    for entry in array(map, "dependency_patch_moves")? {
+        let from = text(entry, "from")?;
+        let to = text(entry, "to")?;
+        let name = patch_package(from).ok_or("invalid upstream patch name")?;
+        let blob = upstream
+            .get(from)
+            .ok_or("patch missing from integrated upstream")?;
+        tracked_file(root, present, to)?;
+        if patch_package(to) != Some(name)
+            || present.contains(from)
+            || !destinations.insert(to)
+            || !preserved.insert(from.to_owned())
+            || fs::symlink_metadata(root.join(to))?.is_symlink()
+        {
+            return Err(format!("invalid patch move: {from} to {to}").into());
+        }
+        let key = to
+            .trim_start_matches("patches/")
+            .trim_end_matches(".patch")
+            .replace("__", "/");
+        let active = workspace.lines().any(|line| {
+            line.trim()
+                .split_once(": ")
+                .is_some_and(|(package, path)| package.trim_matches('"') == key && path == to)
+        });
+        let original = String::from_utf8(git(root, &["cat-file", "blob", blob])?)?;
+        let current = fs::read_to_string(root.join(to))?;
+        if !active || !patch_content(&original).eq(patch_content(&current)) {
+            return Err(
+                format!("patch move changed edits or is not active: {from} to {to}").into(),
+            );
+        }
+    }
+    Ok(preserved)
+}
+
 pub fn check(root: &Path) -> Result<()> {
     let bytes = git(root, &["ls-files", "-z"])?;
     let tracked: BTreeSet<String> = bytes
@@ -617,9 +681,10 @@ pub fn check(root: &Path) -> Result<()> {
         .filter(|path| root.join(path).is_file())
         .cloned()
         .collect();
-    let removed = authorize_upstream_removals(&map, &history, &present, &retired)?;
+    let preserved = preserved_patch_paths(root, &map, history.current(), &present)?;
+    let removed = authorize_upstream_removals(&map, &history, &preserved, &retired)?;
     let accounted = retired.union(&removed).cloned().collect();
-    require_preserved(&history.protected, &present, &accounted)?;
+    require_preserved(&history.protected, &preserved, &accounted)?;
     let mut ids = BTreeSet::new();
     for port in array(&map, "ports")? {
         let id = text(port, "id")?;
@@ -706,6 +771,26 @@ pub fn check(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn patch_moves_keep_package_identity_and_exact_edits() {
+        assert_eq!(
+            patch_package("patches/@expo__ui@58.2.0.patch"),
+            Some("@expo__ui")
+        );
+        assert_eq!(patch_package("apps/tool@1.0.patch"), None);
+        assert_eq!(patch_package("patches/tool.patch"), None);
+        let old = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new";
+        let moved = "index abc..def 100644\n--- a/x\n+++ b/x\n@@ -9 +9 @@ fn\n-old\n+new";
+        assert!(patch_content(old).eq(patch_content(moved)));
+        for changed in [
+            moved.replace("+new", "+ new"),
+            moved.replace("b/x", "b/y"),
+            moved.replace("-old", "-other"),
+        ] {
+            assert!(!patch_content(old).eq(patch_content(&changed)));
+        }
+    }
 
     const NEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";

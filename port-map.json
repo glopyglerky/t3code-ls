@@ -19,6 +19,40 @@
     "2d8a843e6be9ca170f3bce98cc92ad76617b00c4",
     "c7a3f02e3851923ced8ebd000db79f641e11b038"
   ],
+  "dependency_patch_moves": [
+    {
+      "from": "patches/@expo__ui@58.0.27.patch",
+      "to": "patches/@expo__ui@58.2.0.patch"
+    },
+    {
+      "from": "patches/electron-updater@6.8.9.patch",
+      "to": "patches/electron-updater@6.8.11.patch"
+    },
+    {
+      "from": "patches/expo-audio@58.0.11.patch",
+      "to": "patches/expo-audio@58.0.12.patch"
+    },
+    {
+      "from": "patches/expo-video@58.0.13.patch",
+      "to": "patches/expo-video@58.0.14.patch"
+    },
+    {
+      "from": "patches/expo-widgets@58.0.27.patch",
+      "to": "patches/expo-widgets@58.0.34.patch"
+    },
+    {
+      "from": "patches/react-native-pdf-jsi@6.1.0.patch",
+      "to": "patches/react-native-pdf-jsi@6.2.2.patch"
+    },
+    {
+      "from": "patches/react-native-reanimated@4.7.1.patch",
+      "to": "patches/react-native-reanimated@4.8.1.patch"
+    },
+    {
+      "from": "patches/react-native-svg@15.16.1.patch",
+      "to": "patches/react-native-svg@15.16.2.patch"
+    }
+  ],
   "upstream_removals": [
     {
       "path": "apps/marketing/src/pages/download.astro",
