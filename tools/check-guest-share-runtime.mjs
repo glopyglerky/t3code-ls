@@ -76,7 +76,9 @@ function succeeded(input) {
 }
 function rejected(label, input, category = "invalid request", args = []) {
   const result = execute(input, args);
-  NodeAssert.ifError(result.error);
+  // Invalid arguments are rejected before reading stdin. A fast child can exit
+  // before Node finishes writing. Still require the precise rejection below.
+  if (args.length === 0 || result.error?.code !== "EPIPE") NodeAssert.ifError(result.error);
   NodeAssert.equal(result.status, 2, label);
   NodeAssert.equal(result.stdout, "", `${label}: no partial response may escape`);
   NodeAssert.equal(result.stderr, `t3-code-ls-guest-share: ${category}\n`, label);
