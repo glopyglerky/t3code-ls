@@ -23,13 +23,13 @@ Test.test("storage pins the production fork and the opt-in comparison engine sep
   Assert.equal(pin.crate.git, repository);
   Assert.equal(pin.crate.rev, revision);
 
-  const dependency = manifest.match(/^redb\s*=\s*\{([^\n]+)\}/m);
+  const dependency = manifest.match(/^redb\s*=\s*\{([^{}]+)\}/m);
   Assert.ok(dependency, "the native storage package must declare its omdb source");
   Assert.equal(dependency[1].match(/version\s*=\s*"=([^"]+)"/)?.[1], pin.version);
   Assert.ok(dependency[1].includes(`git = "${repository}"`));
   Assert.ok(dependency[1].includes(`rev = "${revision}"`));
 
-  const fixture = manifest.match(/^redb-bench-compare\s*=\s*\{([^\n]+)\}/m)?.[1];
+  const fixture = manifest.match(/^redb-bench-compare\s*=\s*\{([^{}]+)\}/m)?.[1];
   Assert.ok(fixture?.includes(`git = "${repository}"`));
   Assert.ok(fixture.includes(`rev = "${fixtureRevision}"`));
   Assert.match(fixture, /\boptional\s*=\s*true\b/);

@@ -7,7 +7,7 @@ Windows runner exercises the assembled archive. The jobs check source and
 artifact hashes at both transfers. The workflow uses unsigned test artifacts.
 The existing Linux native job remains selected for its original branches.
 
-The lane pins Node 26.15.1, Rust 1.100.1, frozen pnpm dependencies and the
+The lane pins Node 26.15.1, Rust 1.101.0, frozen pnpm dependencies and the
 resource monitor's Cargo lock. It explicitly selects the retained upstream
 service implementation for `win32-x64`. This follows the current platform
 selector, which does not qualify native service helpers on Windows. Cargo

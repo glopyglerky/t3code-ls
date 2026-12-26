@@ -13,7 +13,7 @@ The policy is ported from MIT-licensed `infra/task-cache/src/Savings.ts` at stoc
 the D1 receipt insertion and totals update in its existing atomic batch.
 
 The `web` crate supplies a Wasm binding through the repository's pinned
-wasm-bindgen 0.2.130. That facade uses allocation and the hosted Rust standard
+wasm-bindgen 0.2.131. That facade uses allocation and the hosted Rust standard
 library. `SavingsFold.fromWasm` binds the module before `Savings.layerWithFold`
 constructs the service. A selected fold failure occurs before the D1 batch.
 

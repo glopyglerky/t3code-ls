@@ -194,8 +194,8 @@ jobs:
       - name: Compare native savings and atomic D1 receipt accounting
         if: env.SAVINGS_PROOF == 'true'
         env:
-          WASM_BINDGEN_VERSION: "0.2.130"
-          WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+          WASM_BINDGEN_VERSION: "0.2.131"
+          WASM_BINDGEN_SHA256: 98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
         run: |
           export CARGO_HOME="$RUNNER_TEMP/savings-cargo-home"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/savings-target"
@@ -367,14 +367,14 @@ jobs:
       - name: Build and inspect the Android JNI libraries
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/outbox-target"
-          rustup toolchain install 1.100.1 --profile minimal \
+          rustup toolchain install 1.101.0 --profile minimal \
             --target aarch64-linux-android,armv7-linux-androideabi
           ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:?Android NDK unavailable}}"
           compilers="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$compilers/aarch64-linux-android24-clang"
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$compilers/armv7a-linux-androideabi24-clang"
           for target in armv7-linux-androideabi aarch64-linux-android; do
-            cargo +1.100.1 rustc --locked --release --target "$target" \
+            cargo +1.101.0 rustc --locked --release --target "$target" \
               -p t3-code-ls-mobile-outbox --crate-type cdylib
             library="$CARGO_TARGET_DIR/$target/release/libt3_outbox.so"
             readelf --dyn-syms --wide "$library" > "$RUNNER_TEMP/$target-symbols.txt"
@@ -528,10 +528,10 @@ jobs:
           test ! -e "$staging"
           fixture_keystore="$RUNNER_TEMP/outbox-runtime-debug.keystore"
           trap 'rm -f -- "$staging" "$fixture_keystore"; rm -rf -- apps/mobile/android "$CARGO_TARGET_DIR" "$CARGO_HOME" "$GRADLE_USER_HOME"' EXIT
-          rustup toolchain install 1.100.1 --profile minimal --target x86_64-linux-android
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-linux-android
           ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:?Android NDK unavailable}}"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
-          cargo +1.100.1 rustc --locked --release --target x86_64-linux-android \
+          cargo +1.101.0 rustc --locked --release --target x86_64-linux-android \
             -p t3-code-ls-mobile-outbox --crate-type cdylib
           library="$CARGO_TARGET_DIR/x86_64-linux-android/release/libt3_outbox.so"
           install -Dm644 "$library" "$staging"
@@ -950,13 +950,13 @@ jobs:
           export IPHONEOS_DEPLOYMENT_TARGET=18.0
           export CARGO_PROFILE_RELEASE_LTO=false
           export RUSTFLAGS="-Cembed-bitcode=no"
-          rustup toolchain install 1.100.1 --profile minimal \
+          rustup toolchain install 1.101.0 --profile minimal \
             --target aarch64-apple-ios,aarch64-apple-ios-sim --component llvm-tools-preview
-          rust_sysroot=$(rustc +1.100.1 --print sysroot)
+          rust_sysroot=$(rustc +1.101.0 --print sysroot)
           llvm_nm="$rust_sysroot/lib/rustlib/aarch64-apple-darwin/bin/llvm-nm"
           headers=apps/mobile/modules/t3-native-controls/rust/include
           for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-            cargo +1.100.1 rustc --locked --release --target "$target" \
+            cargo +1.101.0 rustc --locked --release --target "$target" \
               -p t3-code-ls-mobile-outbox --crate-type staticlib
             library="$CARGO_TARGET_DIR/$target/release/libt3_outbox.a"
             "$llvm_nm" --extern-only --defined-only "$library" > "$RUNNER_TEMP/$target-symbols.txt"

@@ -60,8 +60,8 @@ jobs:
       - name: Prepare the pinned optional guest form binding
         if: env.DIOXUS_GUEST_PROOF == 'true'
         env:
-          WASM_BINDGEN_VERSION: "0.2.130"
-          WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+          WASM_BINDGEN_VERSION: "0.2.131"
+          WASM_BINDGEN_SHA256: 98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
         shell: bash
         run: |
           set -euo pipefail
@@ -401,7 +401,7 @@ jobs:
         run: |
           rm -rf -- apps/web/public/pairing-wasm
           rm -f -- "$RUNNER_TEMP/guest-wasm-bindgen" \
-            "$RUNNER_TEMP/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz"
+            "$RUNNER_TEMP/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz"
 
   linux-arm64-archive:
     if: startsWith(github.ref_name, 'candidate/t3code-ls-t14-linux-arm64-cli-')
@@ -435,9 +435,9 @@ jobs:
           mkdir "$proof" "$scratch/resources"
           git rev-parse HEAD HEAD^{tree} > "$proof/source.txt"
           export CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
-          rustup toolchain install 1.100.1 --profile minimal
-          rustc +1.100.1 --version --verbose > "$proof/compiler.txt"
-          cargo +1.100.1 build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          rustup toolchain install 1.101.0 --profile minimal
+          rustc +1.101.0 --version --verbose > "$proof/compiler.txt"
+          cargo +1.101.0 build --locked --release --manifest-path native/resource-monitor/Cargo.toml
           install -m 0755 "$CARGO_TARGET_DIR/release/t3-resource-monitor" "$scratch/resources/"
           npm install --global pnpm@12.30.1 --ignore-scripts --no-audit --no-fund
           pnpm install --frozen-lockfile
@@ -519,9 +519,9 @@ jobs:
           mkdir "$proof" "$scratch/extracted" "$scratch/resources"
           git rev-parse HEAD HEAD^{tree} > "$proof/source.txt"
           export CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target" RUSTUP_HOME="$scratch/rustup"
-          rustup toolchain install 1.100.1 --profile minimal "${monitor_args[@]}"
-          rustc +1.100.1 --version --verbose > "$proof/compiler.txt"
-          cargo +1.100.1 build --locked --release --manifest-path native/resource-monitor/Cargo.toml "${monitor_args[@]}"
+          rustup toolchain install 1.101.0 --profile minimal "${monitor_args[@]}"
+          rustc +1.101.0 --version --verbose > "$proof/compiler.txt"
+          cargo +1.101.0 build --locked --release --manifest-path native/resource-monitor/Cargo.toml "${monitor_args[@]}"
           install -m 0755 "$CARGO_TARGET_DIR/${monitor_prefix}release/t3-resource-monitor" "$scratch/resources/"
           npm install --global pnpm@12.30.1 --ignore-scripts --no-audit --no-fund
           pnpm install --frozen-lockfile
@@ -626,7 +626,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_INCREMENTAL: "0"
-      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUSTUP_TOOLCHAIN: "1.101.0"
       GIT_TERMINAL_PROMPT: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -641,9 +641,9 @@ jobs:
           $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/cli-windows-target"
           $proof = "$env:RUNNER_TEMP/cli-windows-monitor"
           New-Item -ItemType Directory $proof | Out-Null
-          rustup toolchain install 1.100.1 --profile minimal
-          rustc +1.100.1 -Vv | Tee-Object "$proof/compiler.log"
-          cargo +1.100.1 build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          rustup toolchain install 1.101.0 --profile minimal
+          rustc +1.101.0 -Vv | Tee-Object "$proof/compiler.log"
+          cargo +1.101.0 build --locked --release --manifest-path native/resource-monitor/Cargo.toml
           Copy-Item "$env:CARGO_TARGET_DIR/release/t3-resource-monitor.exe" $proof
           (Get-FileHash "$proof/t3-resource-monitor.exe" -Algorithm SHA256).Hash.ToLowerInvariant() |
             Set-Content -Encoding ascii "$proof/monitor.sha256"
@@ -885,10 +885,10 @@ jobs:
           New-Item -ItemType Directory $proof, $payload | Out-Null
           $env:CARGO_HOME = "$env:RUNNER_TEMP/cli-windows-cargo-home"
           $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/cli-windows-target"
-          rustup toolchain install 1.100.1-aarch64-pc-windows-msvc --profile minimal
-          rustc +1.100.1-aarch64-pc-windows-msvc -Vv | Tee-Object "$payload/compiler.log"
+          rustup toolchain install 1.101.0-aarch64-pc-windows-msvc --profile minimal
+          rustc +1.101.0-aarch64-pc-windows-msvc -Vv | Tee-Object "$payload/compiler.log"
           if (-not (Select-String -Path "$payload/compiler.log" -SimpleMatch 'host: aarch64-pc-windows-msvc')) { throw 'Expected ARM64 compiler host' }
-          cargo +1.100.1-aarch64-pc-windows-msvc build --locked --release --target aarch64-pc-windows-msvc --manifest-path native/resource-monitor/Cargo.toml
+          cargo +1.101.0-aarch64-pc-windows-msvc build --locked --release --target aarch64-pc-windows-msvc --manifest-path native/resource-monitor/Cargo.toml
           $resources = "$env:RUNNER_TEMP/cli-windows-resources"
           New-Item -ItemType Directory $resources | Out-Null
           Copy-Item "$env:CARGO_TARGET_DIR/aarch64-pc-windows-msvc/release/t3-resource-monitor.exe" $resources

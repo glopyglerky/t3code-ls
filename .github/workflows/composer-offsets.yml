@@ -26,8 +26,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=6144
       VP_REMOTE_CACHE: "off"
       VP_REMOTE_CACHE_URL: ""
-      WASM_BINDGEN_VERSION: "0.2.130"
-      WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+      WASM_BINDGEN_VERSION: "0.2.131"
+      WASM_BINDGEN_SHA256: 98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
       BUNDLED_NATIVE: ${{ startsWith(github.ref_name, 'candidate/t3code-ls-t02-bundled-native-') || startsWith(github.ref_name, 'candidate/t3code-ls-t06-file-revisions-') || startsWith(github.ref_name, 'candidate/t3code-ls-t05-bundled-recovery-') }}
       DIOXUS_COMPOSITION_PROOF: ${{ startsWith(github.ref_name, 'candidate/t3code-ls-t02-bundled-native-t11-dioxus-composed-') }}
       INTEGRATED_NATIVE: ${{ startsWith(github.ref_name, 'candidate/t3code-ls-t02-bundled-native-integrated-') }}

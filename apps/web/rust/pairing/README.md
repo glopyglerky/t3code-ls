@@ -1,7 +1,7 @@
 # Shared Dioxus browser binding
 
 This existing Wasm asset contains opt-in pairing, welcome, thread-find and guest
-name controls. It pins Dioxus `0.8.0-alpha.3`, wasm-bindgen `0.2.130` and the
+name controls. It pins Dioxus `0.8.0-alpha.3`, wasm-bindgen `0.2.131` and the
 locked host dependencies. OS/browser effects remain in the Wasm DOM adapter;
 this crate uses `std` and does not establish a no_std or other-platform result.
 
