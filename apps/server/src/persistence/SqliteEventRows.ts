@@ -13,15 +13,17 @@ import {
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  // SQLite may discard JSON subtypes at a subquery boundary. Quote the
+  // extracted value while its type is known, then restore it at json_set.
   const restoredPayloadJson = sql`CASE
     WHEN orchestration_events.event_type IN ('subagent.updated', 'turn-item.updated')
       AND json_type(orchestration_events.payload_json, '$.promptSequence') = 'integer'
     THEN json_set(
       json_remove(orchestration_events.payload_json, '$.promptSequence'),
       '$.prompt',
-      (SELECT json_extract(anchor.payload_json, '$.prompt')
-       FROM orchestration_events AS anchor
-       WHERE anchor.sequence = json_extract(orchestration_events.payload_json, '$.promptSequence'))
+      json((SELECT json_quote(json_extract(anchor.payload_json, '$.prompt'))
+            FROM orchestration_events AS anchor
+            WHERE anchor.sequence = json_extract(orchestration_events.payload_json, '$.promptSequence')))
     )
     ELSE orchestration_events.payload_json
   END`;

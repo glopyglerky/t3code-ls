@@ -420,6 +420,7 @@ async function promptScalarRestoration() {
         encoded: '{ "nested": [ 1, 2 ], "text": "🦊" }',
         expected: { nested: [1, 2], text: "🦊" },
       },
+      { name: "json-text", encoded: '"[1,2]"', expected: "[1,2]", decodes: true },
       { name: "true", encoded: "true", expected: 1 },
       { name: "false", encoded: "false", expected: 0 },
       { name: "integer", encoded: "-42", expected: -42 },
