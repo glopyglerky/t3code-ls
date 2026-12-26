@@ -114,7 +114,8 @@ try {
   const refusedInspector = NodePath.join(fixture.root, "refused-migration-inspector");
   const refusalLog = NodePath.join(fixture.root, "refused-migration-inspections");
   const quotedLog = "'" + refusalLog.replaceAll("'", "'\\''") + "'";
-  await NodeFSP.writeFile(refusedInspector, `#!/bin/sh\nprintf 'x\\n' >> ${quotedLog}\nexit 73\n`, { mode: 0o700 });
+  // Read the request before refusing it so the parent's write cannot race exit 73.
+  await NodeFSP.writeFile(refusedInspector, `#!/bin/sh\nIFS= read -r request || exit 74\nprintf 'x\\n' >> ${quotedLog}\nexit 73\n`, { mode: 0o700 });
   await run(({ client, migrationWitness }) =>
     client.withTransaction(Effect.gen(function* () {
       NodeAssert.deepEqual(migrationWitness, { databasePath: fixture.databasePath, head: 89 });
