@@ -36,6 +36,9 @@ export const make = Effect.gen(function* () {
       Effect.map((stats) => ({
         databaseBytes: stats.database_bytes,
         reclaimableBytes: stats.reclaimable_bytes,
+        reusableBytes: stats.reusable_bytes,
+        fragmentedBytes: stats.fragmented_bytes,
+        allocatedBytes: stats.allocated_bytes,
         incrementalVacuum: false,
         autoVacuum: 0,
       })),

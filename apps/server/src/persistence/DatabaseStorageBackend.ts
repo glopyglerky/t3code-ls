@@ -9,6 +9,9 @@ export class DatabaseStorageBackendError extends Schema.TaggedError<DatabaseStor
 export interface StorageAccounting {
   readonly databaseBytes: number;
   readonly reclaimableBytes: number;
+  readonly reusableBytes?: number;
+  readonly fragmentedBytes?: number;
+  readonly allocatedBytes?: number;
   readonly incrementalVacuum: boolean;
   readonly autoVacuum: number;
 }

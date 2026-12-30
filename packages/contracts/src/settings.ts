@@ -1267,6 +1267,10 @@ export const DatabaseStorageStatus = Schema.Struct({
   databaseBytes: Schema.Number,
   /** Free pages inside the file that an offline VACUUM (or incremental auto_vacuum) returns to disk. */
   reclaimableBytes: Schema.Number,
+  /** Native allocator accounting; not a promise of physical file shrinkage. */
+  reusableBytes: Schema.optionalKey(Schema.Number),
+  fragmentedBytes: Schema.optionalKey(Schema.Number),
+  allocatedBytes: Schema.optionalKey(Schema.Number),
   /** False on databases created before incremental auto_vacuum; `t3 doctor` converts them. */
   incrementalVacuumEnabled: Schema.Boolean,
   /** Run on the host while offline. */

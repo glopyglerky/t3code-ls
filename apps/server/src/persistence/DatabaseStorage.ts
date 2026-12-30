@@ -68,11 +68,14 @@ const makeWithBackend = Effect.gen(function* () {
   const readPages = storage.inspect;
   const publishStatus = Effect.gen(function* () {
     if (!doctorTargetsThisDatabase) return;
-    const { databaseBytes, reclaimableBytes, incrementalVacuum } = yield* readPages;
+    const { databaseBytes, reclaimableBytes, incrementalVacuum, reusableBytes, fragmentedBytes, allocatedBytes } = yield* readPages;
     const next: DatabaseStorageStatus = {
       databaseBytes,
       reclaimableBytes,
       incrementalVacuumEnabled: incrementalVacuum,
+      ...(reusableBytes === undefined ? {} : { reusableBytes }),
+      ...(fragmentedBytes === undefined ? {} : { fragmentedBytes }),
+      ...(allocatedBytes === undefined ? {} : { allocatedBytes }),
       compactCommand,
       canReclaim: restart !== null,
       ...(reclaimFailure === undefined ? {} : { reclaimFailure }),
