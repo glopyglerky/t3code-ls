@@ -76,50 +76,32 @@ async fn write_row(
     if name == ITEMS && previous.as_ref().is_some_and(|old| old.row == row) {
         return Ok(());
     }
-    retention::replace(
-        tx,
-        catalog,
-        name,
-        previous.as_ref().map(|old| &old.row),
-        Some(&row),
-    )
-    .await?;
+    let before = previous.as_ref().map(|old| &old.row);
+    retention::replace(tx, catalog, name, before, Some(&row)).await?;
+    write_after_retention(tx, catalog, name, before, row).await
+}
+
+// All projection writes, including consumption of an expiration entry, must
+// update the same read indexes and counts in the writer transaction.
+async fn write_after_retention(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    name: &str,
+    before: Option<&Map<String, Value>>,
+    row: Map<String, Value>,
+) -> Result<()> {
     if name == MESSAGES {
-        if let Some(rowid) = crate::application_message_rowids::replace(
-            tx,
-            catalog,
-            previous.as_ref().map(|old| &old.row),
-            Some(&row),
-        )
-        .await?
+        if let Some(rowid) =
+            crate::application_message_rowids::replace(tx, catalog, before, Some(&row)).await?
         {
-            crate::application_search::replace_message(
-                tx,
-                catalog,
-                previous.as_ref().map(|old| &old.row),
-                Some(&row),
-                rowid,
-            )
-            .await?;
+            crate::application_search::replace_message(tx, catalog, before, Some(&row), rowid)
+                .await?;
         }
     }
     if name == ITEMS {
-        crate::application_turn_item_counts::replace(
-            tx,
-            catalog,
-            previous.as_ref().map(|old| &old.row),
-            Some(&row),
-        )
-        .await?;
+        crate::application_turn_item_counts::replace(tx, catalog, before, Some(&row)).await?;
     }
-    read_index::replace(
-        tx,
-        catalog,
-        name,
-        previous.as_ref().map(|old| &old.row),
-        Some(&row),
-    )
-    .await?;
+    read_index::replace(tx, catalog, name, before, Some(&row)).await?;
     write_application_row(tx, catalog, name, row).await
 }
 

@@ -267,3 +267,74 @@ async fn status_poll_does_not_require_a_writer_even_with_uncommitted_work() {
     ));
     app.rollback("writing").await.unwrap();
 }
+
+#[tokio::test]
+async fn tool_retention_consumes_body_entries_once_until_the_item_changes() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    let mut large = command("large", "thread", 1);
+    large["input"] = json!("i".repeat(8192));
+    let mut failed = command("failed", "thread", 2);
+    failed["exitCode"] = json!(1);
+    let marker = |id: &str, ordinal| {
+        let mut v = command(id, "thread", ordinal);
+        v["type"] = json!("compaction");
+        v.as_object_mut().unwrap().remove("output");
+        v
+    };
+    for value in [
+        large.clone(),
+        failed.clone(),
+        marker("a", 3),
+        marker("b", 4),
+    ] {
+        apply(
+            &mut app,
+            "seed",
+            event("turn-item.updated", "thread", value),
+        )
+        .await
+        .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now()).await, 0);
+    let due = now() + 2 * DAY;
+    assert_eq!(step(&mut app, due, false).await["expired"], 1);
+    assert_eq!(item(&mut app, "large").await, large);
+    let first = step(&mut app, due, true).await;
+    assert_eq!(first["scanned"], 2);
+    assert_eq!(first["expired"], 1);
+    drop(app);
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(step(&mut app, due, true).await["scanned"], 0);
+    assert_eq!(step(&mut app, due, true).await["scanned"], 0);
+    let expired = item(&mut app, "large").await;
+    assert_eq!(expired["input"], large["input"]);
+    assert_eq!(expired["outputExpired"], true);
+    assert_eq!(item(&mut app, "failed").await, failed);
+
+    // An actual correction must re-admit the item after the old index was consumed.
+    failed["exitCode"] = json!(0);
+    app.begin("correct").await.unwrap();
+    apply(
+        &mut app,
+        "correct",
+        event("turn-item.updated", "thread", failed),
+    )
+    .await
+    .unwrap();
+    app.commit("correct").await.unwrap();
+    assert_eq!(pass(&mut app, now() + 30 * DAY).await, 1);
+    assert_eq!(item(&mut app, "failed").await["outputExpired"], true);
+}

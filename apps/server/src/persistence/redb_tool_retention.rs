@@ -316,14 +316,30 @@ fn deadline(thread: &Row, item: &Row) -> Option<i64> {
     Some(timestamp(thread)?.max(timestamp(item)?) + days * DAY)
 }
 
-async fn expire(tx: &mut Transaction, c: &ApplicationCatalog, mut row: Row) -> Result<usize> {
+async fn expire(tx: &mut Transaction, c: &ApplicationCatalog, row: Row) -> Result<usize> {
     if !candidate(&row) {
-        return Ok(0);
+        return Err(Error::IncompatibleStore);
     }
+    // The coarse size filter also admits large inputs, failures and structured
+    // results. Once dependencies clear, the decision depends only on this row.
+    // Consume both index entries even when retaining the payload. A real item
+    // update goes through replace and makes it eligible for inspection again.
+    index(tx, c, ITEMS, &row, false).await?;
     let Some(body) = trim(&row) else { return Ok(0) };
-    let saved = text(&row, "payload_json")?.len().saturating_sub(body.len());
-    row.insert("payload_json".into(), text_cell(&body));
-    write_row(tx, c, ITEMS, row).await?;
+    let saved = row["payload_json"]["value"]
+        .as_str()
+        .ok_or(Error::IncompatibleStore)?
+        .len()
+        .saturating_sub(body.len());
+    // Keep the prior payload borrowed for read index maintenance. Do not copy
+    // the discarded output or schedule the replacement based on its input size.
+    let mut expired: Row = row
+        .iter()
+        .filter(|(name, _)| name.as_str() != "payload_json")
+        .map(|(name, cell)| (name.clone(), cell.clone()))
+        .collect();
+    expired.insert("payload_json".into(), text_cell(&body));
+    write_after_retention(tx, c, ITEMS, Some(&row), expired).await?;
     Ok(saved)
 }
 
@@ -489,7 +505,6 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
         let saved = expire(tx, c, item.row).await?;
         removed += saved;
         expired += usize::from(saved > 0);
-        schedule(tx, c, &id, None).await?;
     }
     Ok(json!({"more":scanned==PAGE,"scanned":scanned,"expired":expired,"removed_bytes":removed}))
 }
