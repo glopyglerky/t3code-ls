@@ -1,0 +1,119 @@
+{
+  "detected": "ddf2c5122fb7b20db1b64570010676e9a8400787",
+  "integrated": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified": null,
+  "paths": [
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "b569890ba8bab4102ede2375642e904920caa95d",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
+      "upstreamBlob": "a4b0b12b3da96cf90d7bf465dfbd007226278e81"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "b3eaca242d622c6bab733e7bcb402e55fee42962",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "8adc6c5a8e91fe49340317e668dc6e81ff24b41f",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "upstreamBlob": "f9d5155bd9b07f6398cc5d55373e666d0ebd1086"
+    },
+    {
+      "path": "apps/server/src/persistence/NativeProjectionCommitStore.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "ea6afff687604afc3193a708266405edf6ad35aa",
+      "status": "native-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    },
+    {
+      "path": "apps/server/src/persistence/OrchestrationEventStore.test.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "02c1d1f65ad11082d6a35968b2cac99caff88ea7",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/persistence/OrchestrationEventStore.test.ts",
+      "upstreamBlob": "07b0eaba3c08de625b6227a180520a7555a3b7b7"
+    },
+    {
+      "path": "apps/server/src/persistence/OrchestrationEventStore.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "efeb8034f4981627c260ed747d0a7414cae8e9a9",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/OrchestrationEventStore.ts",
+      "upstreamBlob": "776a5d54fb054420090721f2d36689a814461863"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_projection_commit.rs",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "c9bf16c8fd613c2cdb2d4fa1c5436b43e55ab198",
+      "status": "native-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_projection_commit_tests.rs",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "0a8341235afb2c3eeb87bf398930570d2fcdb516",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_schema_upgrade_tests.rs",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "5912f88dd57ed7a004799c9c6185443a5d9f94c1",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    },
+    {
+      "path": "packages/client-runtime/src/state/orchestrationV2Projection.test.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "6265215322c1f99f6b856aa63255cf599b256a55",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/orchestrationV2Projection.test.ts",
+      "upstreamBlob": "7854bd7872459cb790b41ac20cef744f76c9506c"
+    },
+    {
+      "path": "packages/client-runtime/src/state/orchestrationV2Projection.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "80f2580f7cb8d8a91fa15f1c41fe7a63e24883a3",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/state/orchestrationV2Projection.ts",
+      "upstreamBlob": "90b3df580d5c452c2eac6ee2883147e69eb0096c"
+    },
+    {
+      "path": "packages/contracts/src/orchestrationV2.ts",
+      "commit": "088e20bf470ca4e129e8cd9bc889dcff48a8de02",
+      "blob": "8a3fa38edb46cc25f6d2a6bdeff37df25cf25623",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/contracts/src/orchestrationV2.ts",
+      "upstreamBlob": "4df81ca04027ffb116267a715dfb182140ce21cc"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "commit": "d326ea9970e3ff4b9b044ad163308a11c34dfd0f",
+      "blob": "f20d26f7a3b0916ec4975ab8f1da5737e9a10aff",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_projection_window.rs",
+      "commit": "b555b9ba4742e201e5246fb1b2ebc8e2d4e648a5",
+      "blob": "219bb487ef2ded33052d7bece8230c2549bf5813",
+      "status": "native-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "5b81076b9b9b44b1e35a022636a30c3f06a25c9b"
+    }
+  ]
+}
