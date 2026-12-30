@@ -152,7 +152,72 @@ def classify(path: str, before: dict | None, after: dict | None, fork: dict | No
     return "mechanical-import-candidate"
 
 
-def build_plan(root: Path, upstream: dict) -> dict:
+def rename_pairs(raw: bytes):
+    """Read only -z --diff-filter=R output, retaining Git's similarity score."""
+    try:
+        fields = raw.decode("utf-8").split("\0")
+        if fields.pop() or len(fields) % 3:
+            raise ValueError
+        for i in range(0, len(fields), 3):
+            status, old, new = fields[i:i+3]
+            if (len(status) != 4 or status[0] != "R" or not status[1:].isdigit()
+                    or int(status[1:]) > 100 or not old or not new):
+                raise ValueError
+            yield old, new, int(status[1:])
+    except (UnicodeError, ValueError) as error:
+        raise nightly.TrackingError("Invalid Git rename inventory.") from error
+
+
+def collect_moves(root: Path, base: str, head: str, changes: list[dict]) -> None:
+    """Opt in only with local trees, blobs and history. Hints never authorize a removal."""
+    added = {c["path"]: c for c in changes if c["status"] == "added"}
+    removed = {c["path"]: c for c in changes if c["status"] == "removed"}
+    if not added or not removed:
+        return
+    flags = ("--name-status", "-z", "--no-ext-diff", "--no-textconv", "--diff-filter=R")
+    # -l0 avoids silently dropping edited moves in large changes. The existing Git timeout
+    # bounds this optional pass. An offline plan must never lazily fetch missing objects.
+    diff = bounded_git(root, "--no-lazy-fetch", "diff", *flags, "-M50%", "-l0", base, head)
+    for old, new, score in rename_pairs(diff):
+        if old not in removed or new not in added or "rename" in removed[old] or "rename" in added[new]:
+            raise nightly.TrackingError("Git rename does not match the immutable source trees.")
+        removed[old]["rename"] = {"path": new, "similarity": score}
+        added[new]["rename"] = {"path": old, "similarity": score}
+    # A file may have moved unchanged, then been rewritten beyond Git's similarity threshold.
+    # Keep even ambiguous historical matches for review, separate from endpoint pairs.
+    history = bounded_git(root, "--no-lazy-fetch", "log", "--no-merges", "--format=",
+                          *flags, "-M100%", f"{base}..{head}")
+    for old, new, _ in rename_pairs(history):
+        if old in removed and new in added:
+            added[new].setdefault("historical_sources", set()).add(old)
+            removed[old].setdefault("historical_destinations", set()).add(new)
+    for change in changes:
+        for field in ("historical_sources", "historical_destinations"):
+            if field in change:
+                change[field] = sorted(change[field])
+
+
+def integration_candidate(change: dict) -> str:
+    """Source-level triage only. A path move or deletion is not proof of feature parity."""
+    if change["ports"]:
+        return "translated-native-behavior"
+    if (change["classification"] in {"fork-conflict", "fork-policy-review", "integration-boundary-review"}
+            or (change["status"] == "removed" and change["fork"] not in (None, change["before"]))):
+        return "unresolved-conflict"
+    if change.get("rename"):
+        return ("unchanged-source-integration" if change["rename"]["similarity"] == 100
+                else "replaced-implementation")
+    if change.get("historical_sources") or change.get("historical_destinations"):
+        return "replaced-implementation"
+    if change["status"] == "removed":
+        return "obsolete-functionality"
+    if change["status"] == "added" and change["fork"] != change["after"]:
+        return "new-functionality"
+    return "unchanged-source-integration"
+
+
+def build_plan(root: Path, upstream: dict, *, detect_renames: bool = False,
+               review_paths: list[tuple[str, str]] | None = None) -> dict:
     if upstream.get("repository") != nightly.REPOSITORY:
         raise nightly.TrackingError("Unexpected trusted upstream repository.")
     fork = nightly.require_sha(bounded_git(root, "rev-parse", "HEAD").decode().strip())
@@ -170,6 +235,8 @@ def build_plan(root: Path, upstream: dict) -> dict:
                 "removed" if path not in after else "modified", "before": before.get(path),
                 "after": after.get(path), "fork": fork_tree.get(path)}
                for path in sorted(before.keys() | after.keys()) if before.get(path) != after.get(path)]
+    if detect_renames:
+        collect_moves(root, base, head, changes)
     impact = nightly.port_impact(root, base, changes)
     if impact["status"] != "mapped":
         raise nightly.TrackingError("A validated port map is required for porting work selection.")
@@ -184,6 +251,16 @@ def build_plan(root: Path, upstream: dict) -> dict:
             owners[source["path"]].add(port["id"])
         for path in port.get("adapter_paths", []):
             owners[path].add(port["id"])
+    # A new dependency of a translated owner has no old blob to compare. Carry
+    # explicit review requests into the existing queue without changing port-map.
+    requested = defaultdict(set)
+    if review_paths:
+        port_ids = {port["id"] for port in ports}
+        changed_paths = {change["path"] for change in changes}
+        for port_id, path in review_paths:
+            if port_id not in port_ids or path not in changed_paths:
+                raise nightly.TrackingError("Review requires a mapped port and a changed upstream path.")
+            requested[path].add(port_id)
     removed_by_object = defaultdict(list)
     for change in changes:
         if change["path"].startswith("packages/contracts/"):
@@ -193,15 +270,22 @@ def build_plan(root: Path, upstream: dict) -> dict:
             removed_by_object[(source["mode"], source["kind"], source["oid"])].append(change["path"])
     for change in changes:
         path = change["path"]
-        matching_old_paths = []
+        matching_old_paths = set()
         if change["status"] == "added":
             source = change["after"]
-            matching_old_paths = removed_by_object.get((source["mode"], source["kind"], source["oid"]), [])
+            matching_old_paths.update(removed_by_object.get((source["mode"], source["kind"], source["oid"]), []))
+            if "rename" in change:
+                matching_old_paths.add(change["rename"]["path"])
+            matching_old_paths.update(change.get("historical_sources", []))
             for old in matching_old_paths:
                 owners[path].update(owners[old])
-        change["ports"] = sorted(owners[path])
+        if path in requested:
+            change["requested_port_reviews"] = sorted(requested[path])
+        change["ports"] = sorted(owners[path] | requested.get(path, set()))
         change["possible_rename_sources"] = sorted(matching_old_paths)
         change["classification"] = classify(path, change["before"], change["after"], change["fork"], change["ports"])
+        if detect_renames:
+            change["integration_candidate"] = integration_candidate(change)
     queue = []
     shared_contracts = impact["shared_contract_paths"]
     for port in sorted(ports, key=lambda item: item["id"]):
@@ -245,6 +329,12 @@ def build_plan(root: Path, upstream: dict) -> dict:
         "source_inputs": "Committed Git trees and committed port map; uncommitted source is excluded.",
         "classification_counts": dict(sorted(Counter(change["classification"] for change in changes).items())),
         "changed_file_count": len(changes), "changes": changes, "queue": queue,
+        **({"rename_review": {
+            "endpoint_pairs": sum(c["status"] == "added" and "rename" in c for c in changes),
+            "method": "Git -M50% -l0 plus exact moves in available non-merge history.",
+            "meaning": "Path-level candidates for review only. A removed path may still have a replacement.",
+            "candidate_counts": dict(sorted(Counter(c["integration_candidate"] for c in changes).items())),
+        }} if detect_renames else {}),
         "automation": {"source_writes": False, "pin_updates": False, "acceptance_promotion": False,
                        "retirement": False, "provider_requests": False,
                        "mechanical_imports": "Candidates only; integrate the complete change with the listed fork work."},
@@ -260,6 +350,11 @@ def markdown_summary(plan: dict) -> str:
              f"Compared {plan['changed_file_count']} upstream paths across three immutable trees.", "",
              "| Classification | Paths |", "| --- | ---: |"]
     lines.extend(f"| {category} | {count} |" for category, count in counts.items())
+    if "rename_review" in plan:
+        review = plan["rename_review"]
+        lines.extend(["", f"Git move pairs: {review['endpoint_pairs']}. {review['meaning']}", "",
+                      "| Integration candidate | Paths |", "| --- | ---: |"])
+        lines.extend(f"| {key} | {count} |" for key, count in review["candidate_counts"].items())
     lines.extend(["", "| Priority | Work | Changed paths |", "| ---: | --- | ---: |"])
     lines.extend(f"| {item['priority']} | {item['id']}: {item['action']} | {len(item['upstream_paths'])} |"
                  for item in plan["queue"])
@@ -282,6 +377,10 @@ def main(argv: list[str] | None = None) -> int:
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--upstream-commit", help="Already-fetched immutable snapshot of trusted upstream.")
     selection.add_argument("--fetch-default", action="store_true", help="Resolve default HEAD once and fetch immutable tree metadata.")
+    parser.add_argument("--review-port-path", nargs=2, action="append", metavar=("PORT", "PATH"),
+                        help="Queue a changed dependency for an existing port's review. Repeat for each path.")
+    parser.add_argument("--detect-renames", action="store_true",
+                        help="Compare edited moves and historical renames using locally fetched blobs and history.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, help="Optional Markdown job summary outside source.")
     args = parser.parse_args(argv)
@@ -300,7 +399,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         for commit in dict.fromkeys([base, upstream["commit"]]):
             ensure_metadata(root, commit, args.fetch_default)
-        plan = build_plan(root, upstream)
+        plan = build_plan(root, upstream, detect_renames=args.detect_renames,
+                          review_paths=args.review_port_path)
         nightly.write_json(destination, plan)
         if summary:
             summary.parent.mkdir(parents=True, exist_ok=True)

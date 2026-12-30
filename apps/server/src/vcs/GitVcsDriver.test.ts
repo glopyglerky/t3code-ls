@@ -1009,6 +1009,50 @@ it.effect.each(["missing", "invalid"] as const)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("batches unique checkpoint deletes and isolates invalid names", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-delete-" });
+    const live = yield* VcsProcess.VcsProcess;
+    let batches = 0;
+    let singles = 0;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          if (input.args.includes("update-ref")) {
+            if (input.args.includes("--stdin")) batches++;
+            else singles++;
+          }
+          return live.run(input);
+        },
+      }),
+    );
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const ref = (n: number) => CheckpointRef.make(`refs/t3/checkpoints/test/turn/${n}`);
+    for (const n of [0, 1, 2, 4096]) yield* git(["update-ref", ref(n), "HEAD"]);
+    const remove = (checkpointRefs: CheckpointRef[]) =>
+      driver.checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs });
+    batches = 0;
+    singles = 0;
+    yield* remove([]);
+    assert.strictEqual(batches, 0);
+    yield* remove([ref(0), ...Array.from({ length: 4097 }, (_, i) => ref(i))]);
+    assert.strictEqual(batches, 2);
+    assert.strictEqual(singles, 0);
+    assert.strictEqual((yield* git(["for-each-ref", "refs/t3/"])).stdout, "");
+    yield* git(["update-ref", ref(1), "HEAD"]);
+    yield* git(["update-ref", ref(2), "HEAD"]);
+    yield* remove([ref(1), CheckpointRef.make("refs/t3/checkpoints/in..valid")]);
+    yield* git(["tag", "release"]);
+    yield* remove([CheckpointRef.make("refs/tags/release"), CheckpointRef.make(`${ref(2)}\0`)]);
+    assert.strictEqual((yield* git(["tag", "--list"])).stdout.trim(), "release");
+    assert.strictEqual(
+      (yield* git(["for-each-ref", "--format=%(refname)", "refs/t3/"])).stdout.trim(),
+      ref(2),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands")(function* (
   cwd: string,
   checkpointRef: CheckpointRef,

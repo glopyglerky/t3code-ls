@@ -23,6 +23,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly cwd: string;
   readonly worktreePath: string;
   readonly force: boolean;
+  readonly allowUntracked?: boolean;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>) => Effect.Effect<A, E, R>;
 }) {
@@ -30,9 +31,12 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   const path = yield* Path.Path;
   const worktreePath = input.worktreePath;
   const gitFile = path.join(worktreePath, ".git");
-  // Git refuses to remove a worktree with untracked files unless forced, but
-  // its check honors `status.showUntrackedFiles=no` and would delete them.
-  const statusConfig = ["-c", "status.showUntrackedFiles=normal"];
+  // Leave files in place until Git accepts the removal. A separate clean would
+  // discard local work even when a lock or a late tracked edit blocks removal.
+  const statusConfig = [
+    "-c",
+    input.allowUntracked ? "status.showUntrackedFiles=no" : "status.showUntrackedFiles=normal",
+  ];
   const linked =
     (yield* HostProcess.isWindows) &&
     (yield* fileSystem.stat(gitFile).pipe(
