@@ -30,7 +30,7 @@ const fixture = await createFixture();
 const generationIdentity = {
   engine: "omdb",
   engine_version: "5.0.1",
-  engine_revision: "c748fb1f74f59235cd4dcb633463cb1ba2b603db",
+  engine_revision: "801cd01e60dbc9d6c223b917166c45d3ee210cc0",
   layout: "t3-application-keyspace-v1",
   schema_version: 1,
 };

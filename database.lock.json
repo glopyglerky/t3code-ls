@@ -1,14 +1,14 @@
 {
   "product": "omdb",
   "version": "5.0.1",
-  "sourceCommit": "c748fb1f74f59235cd4dcb633463cb1ba2b603db",
-  "sourceUrl": "https://github.com/glopyglerky/omdb/tree/c748fb1f74f59235cd4dcb633463cb1ba2b603db",
+  "sourceCommit": "801cd01e60dbc9d6c223b917166c45d3ee210cc0",
+  "sourceUrl": "https://github.com/glopyglerky/omdb/tree/801cd01e60dbc9d6c223b917166c45d3ee210cc0",
   "license": "MIT OR Apache-2.0",
   "crate": {
     "name": "redb",
     "version": "5.0.1",
     "git": "https://github.com/glopyglerky/omdb",
-    "rev": "c748fb1f74f59235cd4dcb633463cb1ba2b603db"
+    "rev": "801cd01e60dbc9d6c223b917166c45d3ee210cc0"
   },
   "upstream": {
     "repository": "https://github.com/cberner/redb",

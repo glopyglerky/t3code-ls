@@ -20,7 +20,7 @@ chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 regex = "=1.13.2"
 # omdb retains redb's package name and on-disk compatibility. Pin the fork to an
 # immutable revision; never silently resolve the upstream crates.io package.
-redb = { version = "=5.0.1", git = "https://github.com/glopyglerky/omdb", rev = "c748fb1f74f59235cd4dcb633463cb1ba2b603db" }
+redb = { version = "=5.0.1", git = "https://github.com/glopyglerky/omdb", rev = "801cd01e60dbc9d6c223b917166c45d3ee210cc0" }
 # Test-only ordered engine comparison. The application owner keeps its separate pin above.
 redb-bench-compare = { git = "https://github.com/glopyglerky/omdb", rev = "efaf649fb270ce70257e53862295cc10e4bddab0", default-features = false, features = [
   "ordered-transactions",
