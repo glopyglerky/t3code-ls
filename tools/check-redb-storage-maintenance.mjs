@@ -17,9 +17,11 @@ import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as NativeDatabase from "../apps/server/src/orchestration-v2/NativeDatabase.ts";
+import * as NativeMaintenanceRows from "../apps/server/src/orchestration-v2/NativeMaintenanceRows.ts";
 import * as NativeStorage from "../apps/server/src/persistence/NativeDatabaseStorageBackend.ts";
 import * as NativeMaintenance from "../apps/server/src/persistence/NativeDatabaseMaintenance.ts";
 import * as NativeOwnership from "../apps/server/src/persistence/NativeServerOwnershipLock.ts";
+import * as ServerSettings from "../apps/server/src/serverSettings.ts";
 import * as ServerOwnership from "../apps/server/src/serverOwnership.ts";
 import * as ProcessRunner from "../apps/server/src/processRunner.ts";
 import { verifyAgedRetention } from "./redb-aged-retention-fixture.mjs";
@@ -248,9 +250,24 @@ try {
   let liveRows;
   await withNative(executable, fixture, (client, database) =>
     Effect.gen(function* () {
+      // The imported fixture needs the same projection and event indexes as startup.
+      for (const prepare of [client.prepareProjections, client.prepareProjectionReads]) {
+        while (!(yield* prepare).prepared) yield* Effect.yieldNow;
+      }
+      yield* NativeMaintenanceRows.make;
       const storage = yield* NativeStorage.make.pipe(
         Effect.provideService(NativeDatabase.NativeDatabase, database),
       );
+      const settings = yield* ServerSettings.ServerSettingsService;
+      Assert.equal(yield* storage.expireToolOutputs, null);
+      yield* settings.updateSettings({ deleteOldToolCalls: true });
+      const page = yield* storage.expireToolOutputs;
+      Assert.ok(page !== null);
+      Assert.equal(page.expired, 0);
+      Assert.equal(page.removed_bytes, 0);
+      yield* settings.updateSettings({ deleteOldToolCalls: false });
+      Assert.equal(yield* storage.expireToolOutputs, null);
+      checks.push("A running backend observes opt-in tool expiration and subsequent opt-out");
       const before = yield* storage.inspect;
       Assert.ok(before.databaseBytes > 0);
       Assert.equal(before.incrementalVacuum, false);
@@ -343,7 +360,10 @@ try {
       );
       const maintenance = yield* NativeMaintenance.make(executable);
       yield* failed(maintenance.compact(fixture.databasePath), "DatabaseInUseError");
-    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    }).pipe(
+      Effect.provide(ServerSettings.layerTest()),
+      Effect.provide(SecureRandom.layerWebCrypto),
+    ),
   );
   checks.push(
     "Physical stats use the native engine; online compact is rejected; snapshot backups use create-new and do not overwrite existing files; exclusive maintenance rejects live readers/writers",
@@ -480,6 +500,7 @@ try {
     oracles: [],
     sourcePaths: [
       "apps/server/src/serverOwnership.ts",
+      "apps/server/src/serverSettings.ts",
       "apps/server/src/orchestration-v2/NativeDatabase.ts",
       "apps/server/src/persistence/ServerOwnershipLock.ts",
       "apps/server/src/persistence/NativeServerOwnershipLock.ts",
@@ -501,6 +522,7 @@ try {
       "apps/server/src/orchestration-v2/NativeProjectionStore.ts",
       "apps/server/src/orchestration-v2/ProjectionMaintenance.ts",
       "apps/server/src/orchestration-v2/NativeProjectionMaintenance.ts",
+      "apps/server/src/orchestration-v2/NativeMaintenanceRows.ts",
       "apps/server/src/persistence/redb_projection_maintenance.rs",
       "apps/server/src/persistence/redb_tool_retention.rs",
       "apps/server/src/persistence/redb_projection_commit.rs",
