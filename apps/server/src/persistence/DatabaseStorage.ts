@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -88,7 +89,8 @@ const makeWithBackend = Effect.gen(function* () {
     Effect.catch((cause) => Effect.logWarning("Database storage inspection failed", { cause })),
   );
 
-  const reclaim = storage.reclaim.pipe(
+  const maintenancePermit = yield* Semaphore.make(1);
+  const reclaim = maintenancePermit.withPermit(storage.reclaim).pipe(
     Effect.catch((cause) => Effect.logWarning("Database space reclamation failed", { cause })),
   );
 
@@ -104,7 +106,7 @@ const makeWithBackend = Effect.gen(function* () {
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    const result = yield* maintenance.pruneEventStore(betweenPages);
+    const result = yield* maintenancePermit.withPermit(maintenance.pruneEventStore(betweenPages));
     const completedAt = yield* Clock.currentTimeMillis;
     yield* fs.writeFileString(compactedAtPath, String(completedAt)).pipe(Effect.ignore);
     if (result.deletedEventCount > 0 || result.deletedReceiptCount > 0) {
