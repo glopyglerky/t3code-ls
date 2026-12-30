@@ -346,7 +346,13 @@ struct Header {
     search_delete_witness: bool,
 }
 
-fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Import,
+    Preflight,
+}
+
+fn validate_header(value: &Value, limits: ImportLimits, purpose: Purpose) -> Result<Header> {
     fields(
         value,
         &[
@@ -366,7 +372,11 @@ fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
         &["searchIndex", "searchDeleteWitness"],
     )?;
     let version = number(value, "version")?;
-    if string(value, "format")? != FORMAT
+    let format = match purpose {
+        Purpose::Import => FORMAT,
+        Purpose::Preflight => "t3-code-ls/sqlite-preflight",
+    };
+    if string(value, "format")? != format
         || ![1, 2].contains(&version)
         || string(value, "sqliteVersion")?.is_empty()
     {
@@ -411,7 +421,20 @@ fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
         }
         previous = Some(name);
     }
-    if version == 2 && search_index != excluded.contains("orchestration_v2_message_search") {
+    if purpose == Purpose::Preflight {
+        if version != 2
+            || search_index
+            || !search_delete_witness
+            || excluded.iter().any(|name| {
+                !matches!(
+                    name.as_str(),
+                    "orchestration_v2_message_search" | "orchestration_v2_message_cjk_search"
+                )
+            })
+        {
+            return invalid("invalid preflight search metadata");
+        }
+    } else if version == 2 && search_index != excluded.contains("orchestration_v2_message_search") {
         return invalid("search index presence disagrees with derived tables");
     }
     let mut schema_names = HashSet::new();
@@ -435,6 +458,15 @@ fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
                 return invalid("table schema owner mismatch");
             }
             table_schema.insert(name.to_owned(), string(entry, "sql")?.to_owned());
+        }
+    }
+    if purpose == Purpose::Preflight {
+        for name in &excluded {
+            for suffix in ["data", "idx", "docsize", "config"] {
+                if !table_schema.contains_key(&format!("{name}_{suffix}")) {
+                    return invalid("incomplete preflight search index");
+                }
+            }
         }
     }
     if table_schema.len() > limits.max_tables
@@ -582,11 +614,29 @@ fn finish_table(current: &mut Option<TableState>, tables: &mut Vec<Value>) -> Re
 }
 
 pub(crate) fn validate_reader<R: BufRead>(
+    reader: R,
+    limits: ImportLimits,
+    on_line: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<ExportSummary> {
+    validate_stream(reader, limits.validate()?, Purpose::Import, on_line)
+}
+
+/// Check a bounded offline stream without writing an archive, starting a
+/// transaction, expanding postings or raising the application import limits.
+pub fn validate_sqlite_preflight(reader: impl BufRead) -> Result<ExportSummary> {
+    let limits = ImportLimits {
+        max_bytes: 32 * 1024 * 1024 * 1024,
+        ..ImportLimits::default()
+    };
+    validate_stream(reader, limits, Purpose::Preflight, |_| Ok(()))
+}
+
+fn validate_stream<R: BufRead>(
     mut reader: R,
     limits: ImportLimits,
+    purpose: Purpose,
     mut on_line: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<ExportSummary> {
-    let limits = limits.validate()?;
     let mut export_hash = Sha256::new();
     let mut file_hash = Sha256::new();
     let mut header = None;
@@ -831,7 +881,7 @@ pub(crate) fn validate_reader<R: BufRead>(
             if kind != "header" {
                 return invalid("first record must be the header");
             }
-            header = Some(validate_header(&value, limits)?);
+            header = Some(validate_header(&value, limits, purpose)?);
         }
         if kind != "manifest" {
             export_hash.update(&line);
@@ -1359,6 +1409,50 @@ mod tests {
             "sha256":hash(&bytes),"searchIndex":{"postingCount":postings.len(),"sha256":hash(&posting_bytes)}});
         bytes.extend(line(&manifest));
         bytes
+    }
+
+    #[test]
+    fn preflight_is_disjoint_from_import_and_requires_all_recorded_shadows() {
+        let original = version_two_fixture(&["11"], &[]);
+        assert!(validate_sqlite_preflight(original.as_slice()).is_err());
+        let mut records: Vec<Value> = std::str::from_utf8(&original)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        let mut manifest = records.pop().unwrap();
+        records[0]["format"] = json!("t3-code-ls/sqlite-preflight");
+        records[0]["searchIndex"] = json!(false);
+        records[0]["searchDeleteWitness"] = json!(true);
+        records[0]["excludedDerivedTables"] = json!([]);
+        manifest["searchDeleteWitness"] =
+            json!({"documentCount":0,"survivorPostingCount":0,"sha256":hash(&[])});
+        let mut encode = |records: &[Value]| {
+            let mut bytes: Vec<u8> = records.iter().flat_map(line).collect();
+            manifest["sha256"] = json!(hash(&bytes));
+            bytes.extend(line(&manifest));
+            bytes
+        };
+        let bytes = encode(&records);
+        assert_eq!(
+            validate_sqlite_preflight(bytes.as_slice())
+                .unwrap()
+                .row_count,
+            1
+        );
+        assert!(validate_reader(bytes.as_slice(), ImportLimits::default(), |_| Ok(())).is_err());
+        for excluded in ["orchestration_v2_message_cjk_search", "unexpected"] {
+            records[0]["excludedDerivedTables"] = json!([excluded]);
+            assert!(validate_sqlite_preflight(encode(&records).as_slice()).is_err());
+        }
+        assert!(
+            ImportLimits {
+                max_bytes: 5_u64 << 30,
+                ..ImportLimits::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     fn deletion_witness_fixture(witness: &[Value], complete: bool) -> Vec<u8> {

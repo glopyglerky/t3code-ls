@@ -432,3 +432,33 @@ test("refuses standalone or unknown virtual FTS tables without discarding their 
     Assert.equal(FS.existsSync(destination), false);
   });
 });
+
+test("offline preflight accounts for both FTS indexes without making them installable", async () => {
+  const { sqlitePreflightLines } = await import("../apps/server/src/persistence/sqliteExport.mjs");
+  fixture(({ database, source }) => {
+    database.exec(`
+      CREATE VIRTUAL TABLE orchestration_v2_message_cjk_search USING fts5(
+        text, content = '', contentless_delete = 1, tokenize = 'unicode61'
+      );
+      INSERT INTO orchestration_v2_message_cjk_search(rowid,text) VALUES(19,'中文');
+    `);
+    Assert.throws(() => [...sqliteSnapshotLines({ source })], /Unsupported virtual table/);
+    const lines = Array.from(sqlitePreflightLines(source), (line) => JSON.parse(line));
+    Assert.equal(lines[0].format, "t3-code-ls/sqlite-preflight");
+    Assert.equal(lines[0].searchIndex, false);
+    Assert.equal(
+      lines.some((item) => item.type === "search_posting"),
+      false,
+    );
+    for (const name of ["orchestration_v2_message_search", "orchestration_v2_message_cjk_search"]) {
+      Assert.ok(lines[0].excludedDerivedTables.includes(name));
+      for (const suffix of ["data", "idx", "docsize", "config"]) {
+        const table = name + "_" + suffix;
+        const rowCount = database.prepare("SELECT count(*) AS n FROM " + table).get().n;
+        Assert.equal(lines.at(-1).tables.find((entry) => entry.name === table).rowCount, rowCount);
+      }
+    }
+    database.exec("CREATE VIRTUAL TABLE unexpected USING fts5(text)");
+    Assert.throws(() => [...sqlitePreflightLines(source)], /Unsupported virtual table/);
+  });
+});

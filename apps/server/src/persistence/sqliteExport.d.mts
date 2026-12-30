@@ -14,3 +14,4 @@ export function exportSqliteState(options: {
   destination: string;
   limits?: ExportLimits;
 }): { bytes: number; sha256: string };
+export function sqlitePreflightLines(source: string): Generator<string>;
