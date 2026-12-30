@@ -4,6 +4,7 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
+import { applicationDatabase } from "@t3tools/shared/applicationDatabase";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -247,6 +248,7 @@ export const make = Effect.gen(function* () {
       threadAutoSettlement: true,
       storageCleanup: true,
       storageCleanupRun: true,
+      ...(applicationDatabase().kind === "omdb" ? { deleteOldToolCalls: true } : {}),
       databaseStorage: true,
       otlpEndpointCheck: true,
       secretSourceCheck: true,

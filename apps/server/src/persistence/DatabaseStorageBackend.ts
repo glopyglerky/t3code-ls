@@ -10,6 +10,9 @@ export interface StorageAccounting {
   readonly databaseBytes: number;
   readonly reclaimableBytes: number;
   readonly reusableBytes?: number;
+  readonly storedBytes?: number;
+  readonly metadataBytes?: number;
+  readonly filesystemBytes?: number;
   readonly fragmentedBytes?: number;
   readonly allocatedBytes?: number;
   readonly incrementalVacuum: boolean;
@@ -18,6 +21,10 @@ export interface StorageAccounting {
 export class DatabaseStorageBackend extends Context.Service<
   DatabaseStorageBackend,
   {
+    readonly expireToolOutputs?: Effect.Effect<
+      { readonly more: boolean; readonly scanned: number; readonly expired: number; readonly removed_bytes: number } | null,
+      DatabaseStorageBackendError
+    >;
     readonly inspect: Effect.Effect<StorageAccounting, DatabaseStorageBackendError>;
     readonly reclaim: Effect.Effect<void, DatabaseStorageBackendError>;
     readonly spaceShortfall: (

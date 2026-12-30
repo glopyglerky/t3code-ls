@@ -57,6 +57,9 @@ pub use recovery::ProjectionRecoveryQuery;
 #[path = "redb_projection_read_index.rs"]
 pub(crate) mod read_index;
 
+#[path = "redb_tool_retention.rs"]
+pub(crate) mod retention;
+
 async fn write_row(
     tx: &mut Transaction,
     catalog: &ApplicationCatalog,
@@ -70,6 +73,10 @@ async fn write_row(
         .map(|column| row.get(*column).cloned().ok_or(Error::IncompatibleStore))
         .collect::<Result<Vec<_>>>()?;
     let previous = read_row(tx, catalog, name, &primary).await?;
+    if name == ITEMS && previous.as_ref().is_some_and(|old| old.row == row) {
+        return Ok(());
+    }
+    retention::replace(tx, catalog, name, previous.as_ref().map(|old| &old.row), Some(&row)).await?;
     if name == MESSAGES {
         if let Some(rowid) = crate::application_message_rowids::replace(
             tx,
@@ -111,6 +118,7 @@ async fn delete_row(
 ) -> Result<bool> {
     let previous = read_row(tx, catalog, name, primary).await?;
     if let Some(previous) = previous {
+        retention::replace(tx, catalog, name, Some(&previous.row), None).await?;
         if name == MESSAGES {
             if let Some(rowid) =
                 crate::application_message_rowids::replace(tx, catalog, Some(&previous.row), None)

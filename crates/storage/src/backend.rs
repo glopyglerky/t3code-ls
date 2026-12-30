@@ -32,6 +32,19 @@ use crate::{Error, MAX_BATCH_BYTES, MAX_BATCH_RECORDS, ResourceLimit, Result};
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("t3_code_ls_v2");
 type Pair = (Vec<u8>, Vec<u8>);
 
+fn filesystem_bytes(metadata: &std::fs::Metadata) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.blocks().checked_mul(512)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
 fn storage_error(_: impl std::fmt::Display) -> Error {
     // Database errors may contain file names or stored keys. Keep them out of IPC/log output.
     Error::Database("redb storage operation failed".into())
@@ -1109,9 +1122,8 @@ impl Backend {
                 other => storage_error(other),
             })?;
             let stats = transaction.stats().map_err(storage_error)?;
-            let database_bytes = std::fs::metadata(&handles.path)
-                .map_err(storage_error)?
-                .len();
+            let file = std::fs::metadata(&handles.path).map_err(storage_error)?;
+            let database_bytes = file.len();
             let allocated_bytes = stats
                 .allocated_pages()
                 .checked_mul(stats.page_size() as u64)
@@ -1130,6 +1142,9 @@ impl Backend {
                 .min(database_bytes);
             let result = crate::application_storage::StorageStatistics {
                 database_bytes,
+                stored_bytes: stats.stored_bytes(),
+                metadata_bytes: stats.metadata_bytes(),
+                filesystem_bytes: filesystem_bytes(&file),
                 // Pinned omdb has no guaranteed physical-shrink prediction API.
                 reclaimable_bytes: 0,
                 reusable_bytes,
@@ -1320,16 +1335,15 @@ impl Backend {
             let mut writer = handles.writer.lock().map_err(storage_error)?;
             let database = Arc::get_mut(writer.as_mut().ok_or(Error::IncompatibleStore)?)
                 .ok_or(Error::WriterBusy)?;
-            let before_bytes = std::fs::metadata(&handles.path)
-                .map_err(storage_error)?
-                .len();
+            let before = std::fs::metadata(&handles.path).map_err(storage_error)?;
             database.compact().map_err(storage_error)?;
             handles.verify_identity()?;
+            let after = std::fs::metadata(&handles.path).map_err(storage_error)?;
             Ok(crate::application_storage::StorageCompaction {
-                before_bytes,
-                after_bytes: std::fs::metadata(&handles.path)
-                    .map_err(storage_error)?
-                    .len(),
+                before_bytes: before.len(),
+                after_bytes: after.len(),
+                before_filesystem_bytes: filesystem_bytes(&before),
+                after_filesystem_bytes: filesystem_bytes(&after),
             })
         })
         .await

@@ -1,3 +1,5 @@
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -29,6 +31,27 @@ export const make = Effect.gen(function* () {
   const writer = yield* NativeProjectionCommitStore.make;
   const lookups = makeProjectionLookups(yield* NativeProjectionLookupRows.makeRows);
   const { requireThread: _requireThread, ...publicLookups } = lookups;
+  // Count explicit point reads only. Keep fixed-size, process-local aggregates.
+  // No item IDs, tool names, paths or payloads are recorded.
+  if (process.env.T3_CODE_LS_TOOL_READ_STATS === "1") {
+    const lookup = publicLookups.getTurnItem;
+    const counts = { total: 0, recent: 0, days2to29: 0, days30Plus: 0, expired: 0 };
+    publicLookups.getTurnItem = (input) =>
+      lookup(input).pipe(
+        Effect.tap((item) => Effect.gen(function* () {
+          if (item?.type !== "dynamic_tool" && item?.type !== "command_execution") return;
+          const age = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(item.updatedAt);
+          const day = 86_400_000;
+          counts.total++;
+          if (age >= 30 * day) counts.days30Plus++;
+          else if (age >= 2 * day) counts.days2to29++;
+          else counts.recent++;
+          if (item.outputExpired) counts.expired++;
+          if (counts.total === 1 || counts.total % 256 === 0)
+            yield* Effect.logInfo("OMDB explicit tool item lookups", { ...counts });
+        })),
+      );
+  }
   const readTimeline = yield* NativeProjectionRecordRows.makeTimelineIndex;
   const find = yield* NativeThreadFind.make((threadId) =>
     readTimeline(threadId, new Set()).pipe(Effect.map((index) => index.visible)),

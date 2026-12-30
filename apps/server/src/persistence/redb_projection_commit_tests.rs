@@ -1740,3 +1740,6 @@ async fn rolled_back_attempts_follow_run_source_order_and_preserve_thread_owners
     assert_eq!(app.projections_context("read", query()).await.unwrap(), expected);
     app.rollback("read").await.unwrap();
 }
+
+#[path = "redb_tool_retention_tests.rs"]
+mod tool_retention_tests;

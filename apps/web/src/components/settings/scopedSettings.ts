@@ -34,6 +34,9 @@ interface ScopedSettingsEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: {
     readonly settings: ServerSettings;
+    readonly environment?: {
+      readonly capabilities: { readonly deleteOldToolCalls?: boolean };
+    };
   } | null;
 }
 
@@ -296,6 +299,15 @@ export function planScopedSettingsPatch(
           ? connectedEnvironments.flatMap((environment) => {
               const previous = environment.serverConfig?.settings;
               if (!previous) return [];
+              let localPatch = serverPatch;
+              if (
+                serverPatch.deleteOldToolCalls !== undefined &&
+                environment.serverConfig?.environment?.capabilities.deleteOldToolCalls !== true
+              ) {
+                const { deleteOldToolCalls: _unsupported, ...rest } = serverPatch;
+                if (Object.keys(rest).length === 0) return [];
+                localPatch = rest;
+              }
               return [
                 {
                   environmentId: environment.environmentId,
@@ -304,25 +316,25 @@ export function planScopedSettingsPatch(
                   patch: forDestination(
                     previous,
                     previous.worktreeCleanup != null &&
-                      serverPatch.storageCleanup &&
-                      Object.keys(serverPatch.storageCleanup).some((key) =>
+                      localPatch.storageCleanup &&
+                      Object.keys(localPatch.storageCleanup).some((key) =>
                         key.startsWith("worktree"),
                       )
                       ? {
-                          ...serverPatch,
+                          ...localPatch,
                           worktreeCleanup: {
                             mode: "custom",
                             rules: {
                               ...resolveWorktreeCleanup(previous, null),
                               ...Object.fromEntries(
-                                Object.entries(serverPatch.storageCleanup).filter(([key]) =>
+                                Object.entries(localPatch.storageCleanup).filter(([key]) =>
                                   key.startsWith("worktree"),
                                 ),
                               ),
                             },
                           },
                         }
-                      : serverPatch,
+                      : localPatch,
                   ),
                 },
               ];

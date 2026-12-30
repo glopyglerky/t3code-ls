@@ -44,6 +44,7 @@ pub enum MaintenanceRead {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MaintenanceWrite {
+    ExpireToolOutputs {},
     Metadata {
         name: String,
         sequence: u64,
@@ -790,6 +791,14 @@ impl ApplicationTransactions {
             let tx = &mut session.transaction;
             let c = &session.catalog;
             match mutation {
+                MaintenanceWrite::ExpireToolOutputs {} => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|_| Error::IncompatibleStore)?.as_millis();
+                    return crate::application_projections::retention::page(
+                        &mut session, i64::try_from(now).map_err(|_| Error::IncompatibleStore)?
+                    ).await;
+                }
                 MaintenanceWrite::Metadata {
                     name,
                     sequence,

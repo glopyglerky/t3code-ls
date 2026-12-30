@@ -5,10 +5,21 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as NativeDatabase from "../orchestration-v2/NativeDatabase.ts";
+import { RedbClient } from "./RedbClient.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { DatabaseStorageBackend, DatabaseStorageBackendError } from "./DatabaseStorageBackend.ts";
 
+const OutputPage = Schema.Struct({
+  more: Schema.Boolean,
+  scanned: Schema.Number,
+  expired: Schema.Number,
+  removed_bytes: Schema.Number,
+});
 export const StorageStatistics = Schema.Struct({
   database_bytes: Schema.Number,
+  stored_bytes: Schema.Number,
+  metadata_bytes: Schema.Number,
+  filesystem_bytes: Schema.optionalKey(Schema.Number),
   reclaimable_bytes: Schema.Number,
   reusable_bytes: Schema.Number,
   fragmented_bytes: Schema.Number,
@@ -31,10 +42,23 @@ export const nativeSpaceShortfall = (databasePath: string) =>
 
 export const make = Effect.gen(function* () {
   const database = yield* NativeDatabase.NativeDatabase;
+  const client = yield* RedbClient;
+  const settings = yield* ServerSettingsService;
   return DatabaseStorageBackend.of({
+    expireToolOutputs: Effect.gen(function* () {
+      if (!(yield* settings.getSettings).deleteOldToolCalls) return null;
+      return yield* client.request(
+        "application_maintenance_write",
+        { mutation: { kind: "expire_tool_outputs" } },
+        OutputPage,
+      );
+    }).pipe(Effect.mapError((cause) => new DatabaseStorageBackendError({ cause }))),
     inspect: database.request({ operation: "storage_statistics" }, StorageStatistics).pipe(
       Effect.map((stats) => ({
         databaseBytes: stats.database_bytes,
+        storedBytes: stats.stored_bytes,
+        metadataBytes: stats.metadata_bytes,
+        ...(stats.filesystem_bytes === undefined ? {} : { filesystemBytes: stats.filesystem_bytes }),
         reclaimableBytes: stats.reclaimable_bytes,
         reusableBytes: stats.reusable_bytes,
         fragmentedBytes: stats.fragmented_bytes,

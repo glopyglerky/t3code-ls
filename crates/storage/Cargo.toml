@@ -16,6 +16,7 @@ packaged-event-accounting-fixture = []
 ordered-engine-fixture = ["dep:redb-bench-compare"]
 
 [dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 regex = "=1.13.2"
 # omdb retains redb's package name and on-disk compatibility. Pin the fork to an
 # immutable revision; never silently resolve the upstream crates.io package.

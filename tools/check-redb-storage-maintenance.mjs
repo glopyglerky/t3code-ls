@@ -502,6 +502,10 @@ try {
       "apps/server/src/orchestration-v2/ProjectionMaintenance.ts",
       "apps/server/src/orchestration-v2/NativeProjectionMaintenance.ts",
       "apps/server/src/persistence/redb_projection_maintenance.rs",
+      "apps/server/src/persistence/redb_tool_retention.rs",
+      "apps/server/src/persistence/redb_projection_commit.rs",
+      "apps/server/src/orchestration-v2/toolItemStorage.ts",
+      "apps/server/src/orchestration-v2/ProviderEventIngestor.ts",
     ],
   });
 } finally {

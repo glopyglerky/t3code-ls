@@ -20,6 +20,8 @@ const Backup = Schema.Struct({
 const Compaction = Schema.Struct({
   before_bytes: Schema.Number,
   after_bytes: Schema.Number,
+  before_filesystem_bytes: Schema.optionalKey(Schema.Number),
+  after_filesystem_bytes: Schema.optionalKey(Schema.Number),
 });
 const busy = (cause: unknown) =>
   Schema.is(NativeDatabase.NativeDatabaseRejected)(cause) && cause.kind === "writer_busy";
@@ -103,6 +105,10 @@ export const make = Effect.fn("NativeDatabaseMaintenance.make")(function* (execu
       return {
         beforeBytes: before.database_bytes,
         afterBytes: compacted.after_bytes,
+        ...(before.filesystem_bytes === undefined ? {} : { beforeFilesystemBytes: before.filesystem_bytes }),
+        ...(compacted.after_filesystem_bytes === undefined
+          ? {}
+          : { afterFilesystemBytes: compacted.after_filesystem_bytes }),
         deletedEventCount: pruned.deletedEventCount,
         deletedReceiptCount: pruned.deletedReceiptCount,
       };

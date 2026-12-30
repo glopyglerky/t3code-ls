@@ -69,7 +69,8 @@ const makeWithBackend = Effect.gen(function* () {
   const readPages = storage.inspect;
   const publishStatus = Effect.gen(function* () {
     if (!doctorTargetsThisDatabase) return;
-    const { databaseBytes, reclaimableBytes, incrementalVacuum, reusableBytes, fragmentedBytes, allocatedBytes } = yield* readPages;
+    const { databaseBytes, reclaimableBytes, incrementalVacuum, reusableBytes, fragmentedBytes,
+      allocatedBytes, storedBytes, metadataBytes, filesystemBytes } = yield* readPages;
     const next: DatabaseStorageStatus = {
       databaseBytes,
       reclaimableBytes,
@@ -77,6 +78,9 @@ const makeWithBackend = Effect.gen(function* () {
       ...(reusableBytes === undefined ? {} : { reusableBytes }),
       ...(fragmentedBytes === undefined ? {} : { fragmentedBytes }),
       ...(allocatedBytes === undefined ? {} : { allocatedBytes }),
+      ...(storedBytes === undefined ? {} : { storedBytes }),
+      ...(metadataBytes === undefined ? {} : { metadataBytes }),
+      ...(filesystemBytes === undefined ? {} : { filesystemBytes }),
       compactCommand,
       canReclaim: restart !== null,
       ...(reclaimFailure === undefined ? {} : { reclaimFailure }),
@@ -106,7 +110,35 @@ const makeWithBackend = Effect.gen(function* () {
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    const result = yield* maintenancePermit.withPermit(maintenance.pruneEventStore(betweenPages));
+    const result = yield* maintenancePermit.withPermit(
+      Effect.gen(function* () {
+        const pruned = yield* maintenance.pruneEventStore(betweenPages);
+        if (storage.expireToolOutputs !== undefined) {
+          const stats = yield* readPages;
+          if (stats.databaseBytes - stats.reclaimableBytes >= 1024 ** 3) {
+            let scanned = 0;
+            let expired = 0;
+            let removedBytes = 0;
+            for (;;) {
+              // Re-read consent before every reserved write. Each request commits
+              // its own cursor before yielding to foreground work.
+              const page = yield* storage.expireToolOutputs;
+              if (page === null) break;
+              scanned += page.scanned;
+              expired += page.expired;
+              removedBytes += page.removed_bytes;
+              if (!page.more) break;
+              yield* Effect.yieldNow;
+              yield* betweenPages;
+            }
+            if (scanned > 0) {
+              yield* Effect.logInfo("OMDB tool retention", { scanned, expired, removedBytes });
+            }
+          }
+        }
+        return pruned;
+      }),
+    );
     const completedAt = yield* Clock.currentTimeMillis;
     yield* fs.writeFileString(compactedAtPath, String(completedAt)).pipe(Effect.ignore);
     if (result.deletedEventCount > 0 || result.deletedReceiptCount > 0) {

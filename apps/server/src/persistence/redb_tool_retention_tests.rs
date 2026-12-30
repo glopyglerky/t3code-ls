@@ -1,0 +1,245 @@
+use super::*;
+
+const DAY: i64 = 86_400_000;
+
+fn now() -> i64 {
+    chrono::DateTime::parse_from_rfc3339(NOW)
+        .unwrap()
+        .timestamp_millis()
+}
+
+fn command(id: &str, tid: &str, ordinal: i64) -> Value {
+    json!({"id":id,"threadId":tid,"runId":null,"nodeId":null,"providerThreadId":null,
+        "providerTurnId":null,"parentItemId":null,"ordinal":ordinal,"type":"command_execution",
+        "status":"completed","updatedAt":NOW,"input":"test","output":"x".repeat(8192),"exitCode":0})
+}
+
+async fn step(app: &mut ApplicationTransactions, at: i64, commit: bool) -> Value {
+    app.begin("page").await.unwrap();
+    let mut s = app.take("page").unwrap();
+    let result = retention::page(&mut s, at).await;
+    let page = app.finish("page", s, result).await.unwrap();
+    if commit {
+        app.commit("page").await.unwrap();
+    } else {
+        app.rollback("page").await.unwrap();
+    }
+    assert!(page["scanned"].as_u64().unwrap() <= 10);
+    page
+}
+
+async fn pass(app: &mut ApplicationTransactions, at: i64) -> u64 {
+    let mut count = 0;
+    for _ in 0..100 {
+        let result = step(app, at, true).await;
+        count += result["expired"].as_u64().unwrap();
+        if result["more"] == false {
+            return count;
+        }
+    }
+    panic!("queue did not drain");
+}
+
+async fn item(app: &mut ApplicationTransactions, id: &str) -> Value {
+    app.begin("item").await.unwrap();
+    let mut s = app.take("item").unwrap();
+    let r = read_row(&mut s.transaction, &s.catalog, ITEMS, &[text_cell(id)])
+        .await
+        .unwrap()
+        .unwrap();
+    app.finish("item", s, Ok(())).await.unwrap();
+    app.rollback("item").await.unwrap();
+    serde_json::from_str(&text(&r.row, "payload_json").unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn tool_retention_resumes_backfill_and_expires_once_after_rollback() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for n in 1..=12 {
+        let c = command(&format!("item{n}"), "thread", n);
+        apply(&mut app, "seed", event("turn-item.updated", "thread", c))
+            .await
+            .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(step(&mut app, now(), true).await["more"], true);
+    drop(app);
+    drop(store);
+    let store = fixture.connect().await;
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(pass(&mut app, now() + 29 * DAY).await, 0);
+    let before = store.storage_statistics().await.unwrap();
+    let at = now() + 30 * DAY;
+    let page = step(&mut app, at, false).await;
+    assert_eq!(page["expired"], 10);
+    assert_eq!(item(&mut app, "item1").await, command("item1", "thread", 1));
+    assert_eq!(pass(&mut app, at).await, 12);
+    assert_eq!(pass(&mut app, at).await, 0);
+    let mut expected = command("item1", "thread", 1);
+    expected["output"] = json!("[Tool output expired]");
+    expected["outputExpired"] = json!(true);
+    assert_eq!(item(&mut app, "item1").await, expected);
+    let after = store.storage_statistics().await.unwrap();
+    assert!(before.stored_bytes > after.stored_bytes + 80_000);
+    assert_eq!(after.reclaimable_bytes, 0);
+    assert!(store.storage_compact().await.is_err());
+    let backup = fixture.path().with_extension("backup");
+    let evidence = store.storage_backup(backup.clone()).await.unwrap();
+    assert!(store.storage_backup(backup.clone()).await.is_err());
+    let restored = Store::open_local(&backup).await.unwrap();
+    let mut restored_app = ApplicationTransactions::new(restored.clone());
+    assert_eq!(item(&mut restored_app, "item1").await, expected);
+    drop(restored_app);
+    drop(restored);
+    drop(app);
+    drop(store);
+    let offline = Store::open_exclusive(fixture.path()).await.unwrap();
+    let compaction = offline.storage_compact().await.unwrap();
+    let mut reopened = ApplicationTransactions::new(offline.clone());
+    assert_eq!(item(&mut reopened, "item1").await, expected);
+    eprintln!(
+        "retention fixture {before:?} -> {after:?}, {compaction:?}, backup rows {}",
+        evidence.rows
+    );
+}
+
+#[tokio::test]
+async fn tool_retention_rechecks_forks_work_and_subagent_age_after_indexing() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    assert_eq!(pass(&mut app, now()).await, 0);
+    app.begin("seed").await.unwrap();
+    for tid in [
+        "thread", "forked", "sub", "failed", "side", "dynamic", "fresh",
+    ] {
+        let mut t = thread(tid);
+        if tid == "sub" || tid == "dynamic" {
+            t["lineage"]["relationshipToParent"] = json!("subagent");
+        }
+        if tid == "side" {
+            t["lineage"]["sideChat"] = json!(true);
+        }
+        apply(&mut app, "seed", event("thread.created", tid, t))
+            .await
+            .unwrap();
+        let mut c = command(tid, tid, 1);
+        if tid == "failed" {
+            c["exitCode"] = json!(1);
+        }
+        if tid == "dynamic" {
+            c["type"] = json!("dynamic_tool");
+            c["toolName"] = json!("read_file");
+        }
+        apply(&mut app, "seed", event("turn-item.updated", tid, c))
+            .await
+            .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now() + 2 * DAY - 1).await, 0);
+    assert_eq!(pass(&mut app, now() + 2 * DAY).await, 2);
+    app.begin("change").await.unwrap();
+    let mut fork = thread("child");
+    fork["forkedFrom"] = json!({"type":"run","threadId":"forked","runId":"prior"});
+    apply(&mut app, "change", event("thread.created", "child", fork))
+        .await
+        .unwrap();
+    apply(
+        &mut app,
+        "change",
+        event("run.created", "thread", run("r", 1)),
+    )
+    .await
+    .unwrap();
+    let mut fresh = command("fresh", "fresh", 1);
+    fresh["updatedAt"] = json!("2026-12-09T12:34:56.123Z");
+    apply(
+        &mut app,
+        "change",
+        event("turn-item.updated", "fresh", fresh),
+    )
+    .await
+    .unwrap();
+    app.commit("change").await.unwrap();
+    assert_eq!(pass(&mut app, now() + 30 * DAY).await, 0);
+    for id in ["thread", "forked", "failed", "side", "fresh"] {
+        assert_eq!(
+            item(&mut app, id).await["output"].as_str().unwrap().len(),
+            8192
+        );
+    }
+}
+
+#[tokio::test]
+async fn tool_retention_compaction_is_scoped_paged_and_respects_time_and_rollback() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    let mut rolled = run("r", 1);
+    rolled["status"] = json!("rolled_back");
+    apply(&mut app, "seed", event("run.created", "thread", rolled))
+        .await
+        .unwrap();
+    for n in 1..=17 {
+        let mut v = command(&format!("c{n}"), "thread", n);
+        if n == 13 {
+            v["updatedAt"] = json!("2026-11-11T12:34:56.123Z");
+        }
+        if n == 14 || n == 16 {
+            v["providerThreadId"] = json!("other");
+        }
+        if n == 15 || n == 16 {
+            v["type"] = json!("compaction");
+            v.as_object_mut().unwrap().remove("output");
+            if n == 16 {
+                v["runId"] = json!("r");
+            }
+        }
+        apply(&mut app, "seed", event("turn-item.updated", "thread", v))
+            .await
+            .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now() + 2 * DAY - 1).await, 0);
+    let first = step(&mut app, now() + 2 * DAY, true).await;
+    assert_eq!(first["more"], true);
+    drop(app);
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(
+        first["expired"].as_u64().unwrap() + pass(&mut app, now() + 2 * DAY).await,
+        12
+    );
+    for n in [13, 14, 17] {
+        assert_eq!(
+            item(&mut app, &format!("c{n}")).await["output"]
+                .as_str()
+                .unwrap()
+                .len(),
+            8192
+        );
+    }
+}

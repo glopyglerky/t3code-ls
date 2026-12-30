@@ -105,6 +105,8 @@ export class DatabaseMaintenance extends Context.Service<
       {
         readonly beforeBytes: number;
         readonly afterBytes: number;
+        readonly beforeFilesystemBytes?: number;
+        readonly afterFilesystemBytes?: number;
         readonly deletedEventCount: number;
         readonly deletedReceiptCount: number;
       },

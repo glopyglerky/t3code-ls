@@ -809,3 +809,20 @@ describe("model selection patches at project scope", () => {
     ).toEqual({ ...saved, options });
   });
 });
+
+it("sends retention consent only to supported hosts and preserves other settings", () => {
+  const native = {
+    ...server,
+    serverConfig: {
+      settings: DEFAULT_SERVER_SETTINGS,
+      environment: { capabilities: { deleteOldToolCalls: true } },
+    },
+  };
+  const hosts = [laptop, native, offline];
+  const patch = { deleteOldToolCalls: true };
+  const plan = planScopedSettingsPatch(all, hosts, patch);
+  expect(plan.serverWrites.map((write) => write.environmentId)).toEqual([server.environmentId]);
+  const combined = planScopedSettingsPatch(all, hosts, { ...patch, fastWorktreeCheckout: true });
+  expect(combined.serverWrites[0]?.patch).toEqual({ fastWorktreeCheckout: true });
+  expect(combined.serverWrites[1]?.patch.deleteOldToolCalls).toBe(true);
+});
