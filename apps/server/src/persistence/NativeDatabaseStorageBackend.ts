@@ -53,6 +53,23 @@ export const make = Effect.gen(function* () {
         OutputPage,
       );
     }).pipe(Effect.mapError((cause) => new DatabaseStorageBackendError({ cause }))),
+    footprint: database.request(
+      { operation: "storage_footprint" },
+      Schema.Struct({
+        database_bytes: Schema.Number,
+        filesystem_bytes: Schema.optionalKey(Schema.Number),
+      }),
+    ).pipe(
+      Effect.map((stats) => ({
+        databaseBytes: stats.database_bytes,
+        ...(stats.filesystem_bytes === undefined ? {} : { filesystemBytes: stats.filesystem_bytes }),
+        // The offline engine makes no guarantee about shrink before compaction.
+        reclaimableBytes: 0,
+        incrementalVacuum: false,
+        autoVacuum: 0,
+      })),
+      Effect.mapError((cause) => new DatabaseStorageBackendError({ cause })),
+    ),
     inspect: database.request({ operation: "storage_statistics" }, StorageStatistics).pipe(
       Effect.map((stats) => ({
         databaseBytes: stats.database_bytes,

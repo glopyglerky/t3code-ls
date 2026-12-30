@@ -10,6 +10,8 @@ The default for `deleteOldToolCalls` is false. A supporting OMDB host with at le
 
 The native owner considers large plain-text output from successful commands with exit code zero and from `read_file` and `list_directory`. It retains the action and marks expired output explicitly. It uses 30 idle days for ordinary threads and two for subagents. A completed compaction at least two days old can cover older ordinals of the same provider conversation, provided the output did not finish later. Unresolved work, checkpoints, side chats and fork sources can conservatively prevent removal. Each transaction examines up to ten migration rows or candidate bodies, then releases the writer. This is a row limit. The time and bytes needed for very large individual rows remain unbounded by this limit.
 
+The recurring status request uses `storage_footprint` and verifies the file identity without obtaining a database writer or traversing trees. Explicit detailed inspection and offline maintenance use `storage_statistics`. The reported filesystem block count can include shared extents.
+
 Set `T3_CODE_LS_TOOL_READ_STATS=1` in a test server to log aggregate native item lookups by age on the first observation and every 256 thereafter. These counters reset on restart, include internal and explicit item lookups, and omit timeline scans. They do not measure every user interaction. The log contains no item contents or identifiers.
 
 ## Reproducing checks

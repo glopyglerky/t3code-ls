@@ -66,7 +66,7 @@ const makeWithBackend = Effect.gen(function* () {
     path.resolve(config.dbPath) ===
     path.resolve(config.baseDir, "userdata", path.basename(config.dbPath));
   const readLayout = storage.inspect;
-  const readPages = storage.inspect;
+  const readPages = storage.footprint ?? storage.inspect;
   const publishStatus = Effect.gen(function* () {
     if (!doctorTargetsThisDatabase) return;
     const { databaseBytes, reclaimableBytes, incrementalVacuum, reusableBytes, fragmentedBytes,

@@ -25,6 +25,8 @@ export class DatabaseStorageBackend extends Context.Service<
       { readonly more: boolean; readonly scanned: number; readonly expired: number; readonly removed_bytes: number } | null,
       DatabaseStorageBackendError
     >;
+    /** File-only accounting for frequent polls. Detailed inspection may acquire a writer. */
+    readonly footprint?: Effect.Effect<StorageAccounting, DatabaseStorageBackendError>;
     readonly inspect: Effect.Effect<StorageAccounting, DatabaseStorageBackendError>;
     readonly reclaim: Effect.Effect<void, DatabaseStorageBackendError>;
     readonly spaceShortfall: (

@@ -35,6 +35,13 @@ pub async fn run_forward_owner(home: PathBuf, update_id: String) -> Result<()> {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct StorageFootprint {
+    pub database_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystem_bytes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct StorageStatistics {
     pub database_bytes: u64,
     pub stored_bytes: u64,
@@ -1343,6 +1350,9 @@ impl Store {
         };
         store.metadata().await?;
         Ok(store)
+    }
+    pub async fn storage_footprint(&self) -> Result<StorageFootprint> {
+        self.db.storage_footprint().await
     }
     pub async fn storage_statistics(&self) -> Result<StorageStatistics> {
         self.db.storage_statistics().await

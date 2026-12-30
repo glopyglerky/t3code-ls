@@ -1111,6 +1111,24 @@ impl Backend {
         Ok(Self { handles })
     }
 
+    // The minute-level status poll must not acquire a writer or walk the trees.
+    pub(crate) async fn storage_footprint(
+        &self,
+    ) -> Result<crate::application_storage::StorageFootprint> {
+        let handles = self.handles.clone();
+        tokio::task::spawn_blocking(move || {
+            handles.verify_identity()?;
+            let file = std::fs::metadata(&handles.path).map_err(storage_error)?;
+            handles.verify_identity()?;
+            Ok(crate::application_storage::StorageFootprint {
+                database_bytes: file.len(),
+                filesystem_bytes: filesystem_bytes(&file),
+            })
+        })
+        .await
+        .map_err(worker_error)?
+    }
+
     pub(crate) async fn storage_statistics(
         &self,
     ) -> Result<crate::application_storage::StorageStatistics> {

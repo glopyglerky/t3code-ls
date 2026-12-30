@@ -15,6 +15,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
+import { DatabaseStorageBackend } from "./DatabaseStorageBackend.ts";
 import * as Sqlite from "./Sqlite.ts";
 
 const freePages = Effect.map(
@@ -198,4 +199,46 @@ it.effect(
       yield* TestClock.adjust(500);
       yield* Deferred.await(restarted);
     }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+it.effect("native polling avoids detailed writer inspection and stops paging when consent ends", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(startupTime);
+    let inspections = 0;
+    let attempts = 0;
+    let bytes = 1024 ** 3 - 1;
+    const storage = DatabaseStorageBackend.of({
+      inspect: Effect.sync(() => {
+        inspections++;
+        return { databaseBytes: bytes, reclaimableBytes: 0, incrementalVacuum: false, autoVacuum: 0 };
+      }),
+      footprint: Effect.sync(() => ({
+        databaseBytes: bytes, reclaimableBytes: 0, incrementalVacuum: false, autoVacuum: 0,
+      })),
+      reclaim: Effect.void,
+      spaceShortfall: () => Effect.succeed(null),
+      expireToolOutputs: Effect.sync(() => {
+        attempts++;
+        return attempts === 1 ? { more: true, scanned: 1, expired: 1, removed_bytes: 4096 } : null;
+      }),
+    });
+    const layer = DatabaseStorage.layerWithBackend.pipe(
+      Layer.provide(Layer.succeed(DatabaseStorageBackend, storage)),
+      Layer.provide(Layer.succeed(ProjectionMaintenance.ProjectionMaintenanceV2, {
+        pruneEventStore: () => Effect.succeed(emptyCompaction),
+      })),
+    );
+    const poll = Effect.gen(function* () {
+      const service = yield* DatabaseStorage.DatabaseStorage;
+      const result = yield* service.status.pipe(Stream.filter((v) => v !== null), Stream.runHead);
+      assert.equal(Option.getOrThrow(result).databaseBytes, bytes);
+      yield* TestClock.adjust(minute);
+      assert.equal(inspections, 0);
+    });
+    yield* poll.pipe(Effect.provide(layer), Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer))));
+    assert.equal(attempts, 0);
+    bytes++;
+    yield* poll.pipe(Effect.provide(layer), Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer))));
+    assert.equal(attempts, 2);
+  }),
 );

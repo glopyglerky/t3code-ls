@@ -80,6 +80,7 @@ enum Request {
         transaction_id: String,
         query: ProjectionWindowQuery,
     },
+    StorageFootprint {},
     StorageStatistics {},
     StorageBackup {
         destination: PathBuf,
@@ -565,6 +566,7 @@ impl Request {
             | Self::ApplicationMigrations { .. }
             | Self::ApplicationStartupMigrations { .. }
             | Self::ApplicationProjectionWindowQuery { .. }
+            | Self::StorageFootprint { .. }
             | Self::StorageStatistics { .. }
             | Self::ApplicationLegacyV1Read { .. }
             | Self::ApplicationLegacyV1Write { .. }
@@ -766,6 +768,7 @@ async fn evaluate(
         } => Ok(transactions
             .projection_window_query(&transaction_id, query)
             .await?),
+        Request::StorageFootprint {} => serde_json::to_value(store.storage_footprint().await?),
         Request::StorageStatistics {} => serde_json::to_value(store.storage_statistics().await?),
         Request::StorageBackup { destination } => {
             serde_json::to_value(store.storage_backup(destination).await?)
