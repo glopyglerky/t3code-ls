@@ -189,6 +189,8 @@ pub(crate) async fn write_maintenance_metadata(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionApply {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup: bool,
     pub event_type: String,
     pub thread_id: String,
     pub occurred_at: String,
@@ -1534,7 +1536,7 @@ async fn upsert_projection(
         )
         .await?;
     }
-    if name == PROVIDER_THREADS {
+    if name == PROVIDER_THREADS && !event.cleanup {
         let placeholder = queued_provider_thread_placeholder(payload);
         if let Some(thread_id) = payload
             .get("appThreadId")
@@ -1614,7 +1616,9 @@ async fn normalization_context(
         "provider-turn.updated" if !payload.contains_key("tokenUsage") => {
             (TURNS, payload_string(payload, "id")?, "provider_turn")
         }
-        "provider-thread.updated" if !queued_provider_thread_placeholder(payload) => {
+        "provider-thread.updated"
+            if !event.cleanup && !queued_provider_thread_placeholder(payload) =>
+        {
             let Some(id) = payload.get("appThreadId").and_then(Value::as_str) else {
                 return Ok(None);
             };
@@ -1718,7 +1722,7 @@ async fn apply_event(session: &mut Session, event: ProjectionApply) -> Result<()
             .await?
         }
     }
-    if !thread_event(&event.event_type) {
+    if !event.cleanup && !thread_event(&event.event_type) {
         if let Some(mut thread) = read_row(
             &mut session.transaction,
             &session.catalog,

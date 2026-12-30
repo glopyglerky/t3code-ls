@@ -769,6 +769,7 @@ async fn prepare(store: &Store) -> ProjectionPreparation {
 
 fn event(kind: &str, thread: &str, payload: Value) -> ProjectionApply {
     ProjectionApply {
+        cleanup: false,
         event_type: kind.into(),
         thread_id: thread.into(),
         occurred_at: NOW.into(),
@@ -1590,6 +1591,30 @@ async fn normalization_is_required_witnessed_and_rolls_back_with_its_projection(
     assert_eq!(value["lastVisitedAt"], Value::Null);
     assert!(value.as_object().unwrap().contains_key("settledAt"));
     assert_eq!(text(&row, "title").unwrap(), "Thread");
+
+    let mut stale = event(
+        "provider-thread.updated",
+        "thread",
+        provider("previous", Some("thread"), Some("earlier")),
+    );
+    stale.cleanup = true;
+    stale.occurred_at = "2030-01-02T00:00:00.000Z".into();
+    assert!(
+        app.projections_normalization("write", stale.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    app.projections_apply("write", stale).await.unwrap();
+    assert_eq!(get(&mut app, THREADS, "thread").await, row);
+    assert_eq!(
+        text(
+            &get(&mut app, PROVIDER_THREADS, "previous").await,
+            "provider_thread_id"
+        )
+        .unwrap(),
+        "previous"
+    );
 
     app.savepoint("write", "stale").await.unwrap();
     assert!(matches!(

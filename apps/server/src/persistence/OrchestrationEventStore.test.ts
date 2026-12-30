@@ -81,6 +81,7 @@ layer("OrchestrationEventStore", (it) => {
           {
             ...event,
             id: EventId.make("event:large-shell-body:live"),
+            cleanup: true,
             payload: { ...event.payload, status: "completed", completedAt: now },
           },
         ],
@@ -91,6 +92,7 @@ layer("OrchestrationEventStore", (it) => {
         .readAgentEvents({ threadId, afterSequence })
         .pipe(Stream.runCollect);
       assert.lengthOf(durable, 2);
+      assert.deepEqual(durable.map(({ event }) => event.cleanup), [undefined, true]);
       for (const stored of durable) {
         assert.equal(stored.event.type, "turn-item.updated");
         if (stored.event.type !== "turn-item.updated") return;

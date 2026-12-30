@@ -1045,6 +1045,7 @@ async fn replace_thread(app: &mut ApplicationTransactions, transaction: &str, pa
     app.projections_apply(
         transaction,
         crate::application_projections::ProjectionApply {
+            cleanup: false,
             event_type: "thread.created".into(),
             thread_id: payload["id"].as_str().unwrap().into(),
             occurred_at: NOW.into(),
