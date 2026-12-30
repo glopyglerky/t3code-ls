@@ -153,12 +153,15 @@ const makeWithBackend = Effect.gen(function* () {
       });
     }
     // Only databases without automatic shrinking need it; a stale dialog can ask after another client's repair.
-    if ((yield* readLayout).autoVacuum !== 0) {
+    const accounting = yield* readLayout;
+    if (accounting.autoVacuum !== 0) {
       return yield* new DatabaseReclaimError({
         reason: "This database already shrinks on its own. Nothing to reclaim.",
       });
     }
-    const { databaseBytes, reclaimableBytes } = yield* readPages;
+    // Reuse the same accounting snapshot: native inspection acquires a writer
+    // reservation, and a second inspection adds contention without improving safety.
+    const { databaseBytes, reclaimableBytes } = accounting;
     const shortfall = yield* storage
       .spaceShortfall(config.dbPath, databaseBytes - reclaimableBytes)
       .pipe(
