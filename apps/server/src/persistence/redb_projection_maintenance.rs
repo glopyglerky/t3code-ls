@@ -740,10 +740,21 @@ impl ApplicationTransactions {
                     json!(scan::<EventIndex>(tx,location(c,"heads/"),None,None,None).await?.iter().filter(|r|r.sequence<=through_sequence).filter_map(|r|r.prompt_sequence.map(|p|json!({"prompt_sequence":p}))).collect::<Vec<_>>())},
                 MaintenanceRead::Candidates{after_sequence,through_sequence,limit}=>{
                     if limit==0||limit>4096{return Err(invalid("invalid maintenance page size"));}safe_sequence(after_sequence)?;safe_sequence(through_sequence)?;let mut result=Vec::new();
+                    // Cache stream heads only within this bounded transaction/page.
+                    // A later page must observe the current head again.
+                    let mut heads = std::collections::BTreeMap::<(String, String), u64>::new();
                     for row in scan::<EventIndex>(tx,location(c,"all/"),Some(after_sequence),Some(through_sequence),Some(limit as usize)).await?{
-                        let head:EventIndex=tx.get(&head_key(c,&row.aggregate_kind,&row.stream_id)).await?.as_deref().map(decode).transpose()?.ok_or(Error::IncompatibleStore)?;
-                        if head.aggregate_kind!=row.aggregate_kind||head.stream_id!=row.stream_id{return Err(Error::IncompatibleStore);}
-                        let prunable=row.application_event_version!=1&&row.event_type!="thread.created"&&!row.running&&head.sequence!=row.sequence;
+                        let scope = (row.aggregate_kind.clone(), row.stream_id.clone());
+                        let head_sequence = match heads.get(&scope) {
+                            Some(sequence) => *sequence,
+                            None => {
+                                let head:EventIndex=tx.get(&head_key(c,&row.aggregate_kind,&row.stream_id)).await?.as_deref().map(decode).transpose()?.ok_or(Error::IncompatibleStore)?;
+                                if head.aggregate_kind!=row.aggregate_kind||head.stream_id!=row.stream_id{return Err(Error::IncompatibleStore);}
+                                heads.insert(scope, head.sequence);
+                                head.sequence
+                            }
+                        };
+                        let prunable=row.application_event_version!=1&&row.event_type!="thread.created"&&!row.running&&head_sequence!=row.sequence;
                         result.push(json!({"sequence":row.sequence,"prunable":u8::from(prunable)}));
                     }json!(result)
                 },
