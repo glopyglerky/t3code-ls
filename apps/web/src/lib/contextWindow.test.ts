@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import {
   ContextTransferId,
   ProviderDriverKind,
+  ProviderThreadId,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -76,11 +77,12 @@ describe("live provider-turn usage (#8144)", () => {
 describe("latestProviderTurnTokenUsage", () => {
   it("picks the newest report, not the last turn in snapshot order", () => {
     const usage = (usedTokens: number, updatedAt: string) => ({
+      providerThreadId: ProviderThreadId.make("active"),
       tokenUsage: { usedTokens, updatedAt },
     });
     const latest = latestProviderTurnTokenUsage([
       usage(300_000, "2026-06-20T12:00:00.000Z"),
-      {},
+      { providerThreadId: ProviderThreadId.make("active") },
       usage(90_000, "2026-06-20T09:00:00.000Z"),
     ]);
     expect(latest?.usedTokens).toBe(300_000);
@@ -143,13 +145,19 @@ describe("latestProviderTurnTokenUsage", () => {
 
   it("replaces inherited usage with the fork's own report", () => {
     const tokenUsage = { usedTokens: 42_000, updatedAt: "2026-10-19T12:10:00.000Z" };
-    expect(latestProviderTurnTokenUsage([{ tokenUsage }], forkProjection())).toEqual(tokenUsage);
+    expect(
+      latestProviderTurnTokenUsage(
+        [{ providerThreadId: ProviderThreadId.make("child"), tokenUsage }],
+        forkProjection(),
+      ),
+    ).toEqual(tokenUsage);
   });
 
   it.each([0, 42_000])(
     "prefers target provider-thread usage of %d tokens over inherited usage",
     (usedTokens) => {
       const providerThread = {
+        id: ProviderThreadId.make("child"),
         contextUsage: {
           usedTokens,
           maxTokens: 200_000,

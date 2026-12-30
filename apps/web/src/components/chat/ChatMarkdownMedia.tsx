@@ -1,6 +1,11 @@
 import { MISSING_FILE_ACCESS_MESSAGE } from "@t3tools/client-runtime/state/assets";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
-import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
+import type {
+  AssetImageDimensions,
+  AssetResource,
+  EnvironmentId,
+  SOURCE_CONTROL_MEDIA_ASSET,
+} from "@t3tools/contracts";
 import { TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
@@ -323,6 +328,7 @@ export function ChatMarkdownVideo(props: {
 }
 
 export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props: {
+  readonly knownSize?: AssetImageDimensions | undefined;
   readonly environmentId: EnvironmentId;
   readonly resource: Extract<
     AssetResource,
@@ -385,7 +391,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       : fallbackSrc === undefined
         ? null
         : fallbackSrc + (props.srcFragment ?? "");
-  const knownSize = assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined;
+  const knownSize =
+    (assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined) ?? props.knownSize;
   const maxHeightRem = props.maxHeightRem ?? 30;
   const style =
     props.style ??

@@ -911,6 +911,21 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it.each([true, false])("keeps a read expandable when outputExpired is %s", (outputExpired) => {
+    const item = {
+      ...base("read-1", "2026-06-20T00:00:03.000Z", 2),
+      type: "dynamic_tool" as const,
+      toolName: "read_file",
+      input: {},
+      outputOmitted: true,
+      outputExpired,
+    };
+    const [activity] = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+      entry.type === "activity-group" ? entry.activities : [],
+    );
+    expect(activity).toMatchObject({ canExpand: true, fetchesDetail: !outputExpired });
+  });
+
   it("names the fold that hides a progress message, with or without a run", () => {
     const middle = {
       ...assistantMessage("2026-06-20T00:00:02.500Z"),

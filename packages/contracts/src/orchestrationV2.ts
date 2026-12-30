@@ -41,6 +41,7 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
+import { AssetImageDimensions } from "./assets.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -296,6 +297,8 @@ export const OrchestrationV2TurnCapabilities = Schema.Struct({
   emitsTurnStarted: Schema.Boolean,
   emitsTurnCompleted: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
+  /** Omitted by older sessions that resume by dispatching a continuation message. */
+  supportsNativeResume: Schema.optional(Schema.Boolean),
   supportsActiveSteering: Schema.Boolean,
   // Some native steering mechanisms cancel pending tools before consuming the message.
   activeSteeringInterruptsTools: Schema.optional(Schema.Boolean),
@@ -703,6 +706,8 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
 
+export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -723,6 +728,7 @@ export const OrchestrationV2Run = Schema.Struct({
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   restartContinuationOfRunId: Schema.optional(RunId),
+  manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
@@ -1220,8 +1226,18 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   turnTokenUsage: Schema.optional(TurnTokenUsage),
   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
   model: Schema.optional(TrimmedNonEmptyString),
+  /** True when the provider dropped this turn's request before persisting it to native history. */
+  promptDropped: Schema.optional(Schema.Literal(true)),
+  /** True when the provider ran a command in place of the prompt, so pending history and files are still owed. */
+  contextDeferred: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2ProviderTurn = typeof OrchestrationV2ProviderTurn.Type;
+
+export function isDeliveredProviderTurn(
+  turn: Pick<OrchestrationV2ProviderTurn, "promptDropped">,
+): boolean {
+  return turn.promptDropped !== true;
+}
 
 /** Codex goals can span multiple native turns within one attempt. */
 export function latestProviderTurnForAttempt<
@@ -1737,8 +1753,12 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("command_execution"),
+    /** Retention removed the body. Even when outputOmitted is set, it cannot be fetched. */
     outputExpired: Schema.optional(Schema.Boolean),
     input: Schema.String,
+    /** The provider returned a preview. Null when the saved path is unavailable. */
+    savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
+    description: Schema.optional(Schema.String),
     output: Schema.optional(Schema.String),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
@@ -1882,9 +1902,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("dynamic_tool"),
+    /** Retention removed the body. Even when outputOmitted is set, it cannot be fetched. */
     outputExpired: Schema.optional(Schema.Boolean),
     toolName: Schema.NullOr(TrimmedNonEmptyString),
     viewedImagePath: Schema.optional(TrimmedNonEmptyString),
+    viewedImageDimensions: Schema.optional(AssetImageDimensions),
     input: Schema.Unknown,
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
@@ -2615,8 +2637,12 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("command_execution"),
+    /** Retention removed the body. Even when outputOmitted is set, it cannot be fetched. */
     outputExpired: Schema.optional(Schema.Boolean),
     input: Schema.String,
+    /** The provider returned a preview. Null when the saved path is unavailable. */
+    savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
+    description: Schema.optional(Schema.String),
     output: Schema.optional(Schema.String),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
@@ -2753,9 +2779,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("dynamic_tool"),
+    /** Retention removed the body. Even when outputOmitted is set, it cannot be fetched. */
     outputExpired: Schema.optional(Schema.Boolean),
     toolName: Schema.NullOr(TrimmedNonEmptyString),
     viewedImagePath: Schema.optional(TrimmedNonEmptyString),
+    viewedImageDimensions: Schema.optional(AssetImageDimensions),
     input: Schema.Unknown,
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
@@ -3777,6 +3805,8 @@ export type OrchestrationV2SubscribeCommandOutputInput =
 export const OrchestrationV2CommandOutputFrame = Schema.Struct({
   kind: Schema.Literals(["replace", "append"]),
   text: Schema.String,
+  /** The provider returned a preview. Null when the saved path is unavailable. */
+  savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
   /** Earlier output was dropped to keep the tail bounded. */
   truncated: Schema.Boolean,
   running: Schema.Boolean,

@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
+import * as DateTime from "effect/DateTime";
 
 export type ThreadHistoryMeta = {
   readonly historyCursor: string | null;
@@ -83,7 +84,28 @@ export function mergeOlderHistoryIntoProjection(
       continue;
     const key = projectedItemKey(pageRow);
     if (pageKeys.has(key)) continue;
-    let row = currentByKey.get(key) ?? pageRow;
+    const current = currentByKey.get(key);
+    let row = current ?? pageRow;
+    // Retention can remove a completed body without advancing updatedAt. An overlapping
+    // page may carry the first notice. Never let an older page restore an expired body
+    // or replace a live edit, and keep inherited items out of this thread's local index.
+    const next = pageRow.item;
+    if (
+      current !== undefined &&
+      current.visibility === pageRow.visibility &&
+      current.visibility !== "synthetic" &&
+      (next.type === "command_execution" || next.type === "dynamic_tool") &&
+      next.outputExpired === true &&
+      next.status === "completed" &&
+      current.item.type === next.type &&
+      current.item.id === next.id &&
+      current.item.outputExpired !== true &&
+      current.item.status === next.status &&
+      DateTime.toEpochMillis(current.item.updatedAt) === DateTime.toEpochMillis(next.updatedAt)
+    ) {
+      row = { ...current, item: next };
+      if (row.visibility === "local") turnItemById.set(String(row.sourceItemId), next);
+    }
     if (
       !currentByKey.has(key) &&
       (row.visibility === "local" || row.sourceThreadId === projection.thread.id)
@@ -129,7 +151,9 @@ export function mergeOlderHistoryIntoProjection(
         break;
       end += 1;
     }
-    const item = { ...anchor.item };
+    const item = {
+      ...(page.find((row) => row.sourceItemId === anchor.sourceItemId)?.item ?? anchor.item),
+    };
     if (work.nextCursor === null) delete item.deferredWork;
     else item.deferredWork = { ...deferred, cursor: work.nextCursor };
     const updated = { ...anchor, item };

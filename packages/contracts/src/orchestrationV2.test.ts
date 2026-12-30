@@ -4,6 +4,10 @@ import * as Schema from "effect/Schema";
 
 import { NodeId, RunAttemptId, TrimmedNonEmptyString } from "./index.ts";
 import {
+  OrchestrationV2CommandOutputFrame,
+  isDeliveredProviderTurn,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2ProviderTurnJson,
   latestProviderTurnForAttempt,
   OrchestrationV2ThreadLaunchInput,
   OrchestrationV2ThreadLaunchResult,
@@ -37,6 +41,87 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("preserves dropped prompts and deferred context across both provider-turn codecs", () => {
+    const row = {
+      id: "turn-1",
+      providerThreadId: "provider-thread",
+      nodeId: "node",
+      runAttemptId: "attempt",
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "interrupted",
+      startedAt: null,
+      completedAt: null,
+    };
+    const decode = Schema.decodeUnknownSync(OrchestrationV2ProviderTurnJson);
+    const legacy = decode(row);
+    expect(legacy).not.toHaveProperty("promptDropped");
+    expect(isDeliveredProviderTurn(legacy)).toBe(true);
+    const dropped = { ...row, promptDropped: true, contextDeferred: true };
+    expect(decode(dropped)).toEqual(dropped);
+    const turn = Schema.decodeUnknownSync(OrchestrationV2ProviderTurn)(dropped);
+    expect(turn).toMatchObject({ promptDropped: true, contextDeferred: true });
+    expect(isDeliveredProviderTurn(turn)).toBe(false);
+    expect(() => decode({ ...row, promptDropped: "true" })).toThrow();
+  });
+
+  it("distinguishes a missing log path from a preview without a saved log", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2CommandOutputFrame);
+    const frame = { kind: "replace", text: "", truncated: false, running: false };
+    expect(decode(frame)).not.toHaveProperty("savedOutputPath");
+    for (const savedOutputPath of [null, "/tmp/log.txt"]) {
+      expect(decode({ ...frame, savedOutputPath })).toEqual({ ...frame, savedOutputPath });
+    }
+    expect(() => decode({ ...frame, savedOutputPath: false })).toThrow();
+  });
+
+  it("keeps expiry distinct from withheld output in stored and live items", () => {
+    const base = {
+      id: "tool-1",
+      threadId: "thread-1",
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.formatIso(now),
+      outputOmitted: true,
+    };
+    const decode = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2TurnItem));
+    for (const tool of [
+      { type: "command_execution", input: "ls", savedOutputPath: "/logs/1", description: "List" },
+      { type: "command_execution", input: "ls", savedOutputPath: null },
+      { type: "dynamic_tool", toolName: "read_file", input: {} },
+    ]) {
+      const deferred = { ...base, ...tool };
+      expect(decode(deferred)).not.toHaveProperty("outputExpired");
+      for (const outputExpired of [true, false]) {
+        const stored = { ...deferred, outputExpired };
+        expect(
+          encodeOrchestrationV2TurnItemJson(decodeOrchestrationV2TurnItemJson(stored)),
+        ).toEqual(stored);
+        expect(decode(stored)).toMatchObject({ outputExpired, outputOmitted: true });
+      }
+    }
+    const image = {
+      ...base,
+      type: "dynamic_tool",
+      toolName: "view_image",
+      input: {},
+      viewedImageDimensions: { width: 800, height: 600 },
+    };
+    expect(decode(image)).toMatchObject({ viewedImageDimensions: image.viewedImageDimensions });
+    expect(encodeOrchestrationV2TurnItemJson(decodeOrchestrationV2TurnItemJson(image))).toEqual(
+      image,
+    );
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),

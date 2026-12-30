@@ -1,6 +1,8 @@
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
 import {
+  canStreamCommandOutput,
+  TOOL_FORMAT_MAX_LENGTH,
   isJsonToolText,
   toolCallLines,
   turnItemDetailRevision,
@@ -23,7 +25,11 @@ import { Button } from "../ui/button";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
-import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
+import {
+  CommandOutputNotice,
+  CommandOutputPanel,
+  useCommandOutputStreaming,
+} from "./CommandOutputPanel";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
@@ -80,7 +86,7 @@ function StructuredValue({
   if (!text) return null;
   return (
     <pre className={cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)}>
-      {language || isJson ? (
+      {text.length <= TOOL_FORMAT_MAX_LENGTH && (language || isJson) ? (
         <RenderErrorBoundary fallback={text}>
           <Suspense fallback={text}>
             <SyntaxTokens text={text} language={language ?? "json"} />
@@ -112,7 +118,7 @@ function useFetchedTurnItem(
       : null,
     source?.detail,
   );
-  const fetchedItem = detail.data?.item;
+  const fetchedItem = fetches ? detail.data?.item : undefined;
   const item = fetchedItem?.type === wireItem.type ? fetchedItem : wireItem;
   return {
     item,
@@ -120,9 +126,9 @@ function useFetchedTurnItem(
       output: turnItemOutputText(item),
       images: turnItemOutputImages(item),
       environmentId,
-      pending: item === wireItem && detail.isPending,
+      pending: fetches && item === wireItem && detail.isPending,
       error:
-        item !== wireItem
+        !fetches || item !== wireItem
           ? null
           : detail.data?.item === null
             ? "Output is no longer available."
@@ -231,7 +237,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
     (props.source !== undefined || environmentStreamsOutput) &&
-    props.projectedItem.item.type === "command_execution";
+    canStreamCommandOutput(props.projectedItem.item);
   const fetched = useFetchedTurnItem(
     props.projectedItem,
     props.environmentId,
@@ -275,6 +281,13 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             ) : undefined
           }
         />
+      ) : null}
+
+      {!streamsOutput &&
+      item.type === "command_execution" &&
+      !item.outputExpired &&
+      item.savedOutputPath !== undefined ? (
+        <CommandOutputNotice path={item.savedOutputPath} />
       ) : null}
 
       {item.type === "file_change" ? (

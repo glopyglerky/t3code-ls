@@ -11,6 +11,7 @@ import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-lo
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
+  turnItemOutputExpired,
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import {
@@ -847,7 +848,10 @@ function toFeedActivity(
     canExpand:
       !(item.type === "error" && item.status === "failed") &&
       (readPaths
-        ? readPaths.length > 0 || turnItemNeedsDetailFetch(item)
+        ? readPaths.length > 0 ||
+          turnItemOutputExpired(item) ||
+          turnItemNeedsDetailFetch(item) ||
+          (item.type === "dynamic_tool" && item.output != null)
         : turnItemHasDetail(item) || workEntry.questionAnswer !== undefined),
     fetchesDetail: turnItemNeedsDetailFetch(item),
     getFullDetail,

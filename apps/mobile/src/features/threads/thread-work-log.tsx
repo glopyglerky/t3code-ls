@@ -9,7 +9,11 @@ import {
   WorkLogPressable,
 } from "./work-log-layout";
 import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
-import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
+import {
+  CommandOutputNotice,
+  ThreadCommandOutput,
+  useCommandOutputStreaming,
+} from "./thread-command-output";
 import {
   getQuestionAnswerPreview,
   hasQuestionAnswer,
@@ -74,6 +78,9 @@ import {
   workEntryRowLabel,
 } from "../../lib/threadActivity";
 import {
+  TOOL_FORMAT_MAX_LENGTH,
+  canStreamCommandOutput,
+  turnItemOutputExpired,
   isJsonToolText,
   toolCallLines,
   turnItemOutputImages,
@@ -813,7 +820,12 @@ function ToolCodeText({
   readonly language: "typescript" | "html" | "json";
   readonly theme: "light" | "dark";
 }) {
-  const lines = useMarkdownCodeHighlight({ code, language, theme, enabled: true });
+  const lines = useMarkdownCodeHighlight({
+    code,
+    language,
+    theme,
+    enabled: code.length <= TOOL_FORMAT_MAX_LENGTH,
+  });
   return <HighlightedCodeText code={code} lines={lines} />;
 }
 
@@ -884,7 +896,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const openLinkedThread = useOpenLinkedThread();
   const streamsOutput =
     useCommandOutputStreaming(props.environmentId) &&
-    row.projectedItem.item.type === "command_execution";
+    canStreamCommandOutput(row.projectedItem.item);
   const fetchedDetail = useTurnItemDetail(
     expanded && row.fetchesDetail && !streamsOutput
       ? { environmentId: props.environmentId, row: row.projectedItem }
@@ -971,7 +983,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : undefined;
   const canExpand = row.canExpand && notifiedSubagentThreadId === undefined;
   const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
-  const fetchedItem = fetchedDetail.data?.item ?? null;
+  const detail = expanded && row.fetchesDetail && !streamsOutput ? fetchedDetail.data?.item : null;
+  const fetchedItem = detail?.type === row.projectedItem.item.type ? detail : null;
   const isRead = toolGroupAction(row.workEntry) === "read";
   const shownItem = fetchedItem ?? row.projectedItem.item;
   const call =
@@ -994,23 +1007,21 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         ? formatItemFullDetail(row.projectedItem, fetchedItem)
         : row.getFullDetail()
       : null;
-  const outputImages = expanded && fetchedItem ? turnItemOutputImages(fetchedItem) : [];
-  const viewedImagePath = workEntryViewedImagePath(row.workEntry);
+  const outputImages = expanded ? turnItemOutputImages(shownItem) : [];
+  const viewedImagePath = turnItemOutputExpired(shownItem)
+    ? null
+    : workEntryViewedImagePath(row.workEntry);
   const fetchedOutput =
     !expanded || streamsOutput
       ? null
-      : shownItem.type === "file_search" || shownItem.type === "web_search"
-        ? turnItemOutputText(shownItem)
-        : fetchedItem
-          ? (turnItemOutputText(fetchedItem) ??
-            (outputImages.length > 0 || viewedImagePath ? null : "No output."))
-          : fetchedDetail.error
-            ? `Couldn't load output: ${fetchedDetail.error}`
-            : row.fetchesDetail
-              ? fetchedDetail.data
-                ? "Output is no longer available."
-                : "Loading output…"
-              : null;
+      : !row.fetchesDetail || fetchedItem
+        ? (turnItemOutputText(shownItem) ??
+          (fetchedItem && outputImages.length === 0 && !viewedImagePath ? "No output." : null))
+        : fetchedDetail.error
+          ? `Couldn't load output: ${fetchedDetail.error}`
+          : fetchedDetail.data
+            ? "Output is no longer available."
+            : "Loading output…";
   const exitLine =
     failedExitCode === null ? null : (
       <Text className="mt-1.5 font-mono text-2xs leading-normal text-danger-foreground">
@@ -1297,6 +1308,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             ) : null}
             {streamsOutput ? null : exitLine}
           </ScrollView>
+          {!streamsOutput &&
+          shownItem.type === "command_execution" &&
+          !shownItem.outputExpired &&
+          shownItem.savedOutputPath !== undefined ? (
+            <CommandOutputNotice path={shownItem.savedOutputPath} />
+          ) : null}
           {streamsOutput ? (
             <>
               <ThreadCommandOutput

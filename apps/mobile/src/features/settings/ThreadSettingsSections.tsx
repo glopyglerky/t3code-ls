@@ -51,6 +51,13 @@ export function SettingsLabsRouteScreen() {
           description="Let agents on a machine work on your other machines, and theirs on it. Turn it on for each machine. While off, nothing new starts over a link; running tasks finish."
         />
         <MachineBetaSection
+          title="Expire old tool output"
+          icon="trash"
+          capability="deleteOldToolCalls"
+          setting="deleteOldToolCalls"
+          description="On supported OMDB hosts with at least 1 GiB of history, permanently expire large outputs of successful commands and file reads after 30 idle days, 2 idle days for subagents, or 2 days after compaction. Messages and action summaries stay."
+        />
+        <MachineBetaSection
           title="Fast worktree checkout"
           icon="bolt.circle"
           capability="fastWorktreeCheckout"
@@ -238,7 +245,10 @@ export function NewThreadSettingsSection() {
   );
 }
 
-type MachineBetaSetting = "linkedEnvironmentsEnabled" | "fastWorktreeCheckout";
+type MachineBetaSetting =
+  | "linkedEnvironmentsEnabled"
+  | "fastWorktreeCheckout"
+  | "deleteOldToolCalls";
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
@@ -250,7 +260,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability: "peerLinks" | "fastWorktreeCheckout";
+  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "deleteOldToolCalls";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {
@@ -284,10 +294,7 @@ function MachineBetaSection({
                 void updateSettings({
                   environmentId: environment.environmentId,
                   input: {
-                    patch:
-                      setting === "linkedEnvironmentsEnabled"
-                        ? { linkedEnvironmentsEnabled: value }
-                        : { fastWorktreeCheckout: value },
+                    patch: { [setting]: value },
                   },
                 })
               }

@@ -19,10 +19,10 @@ import {
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
 import { resolveMediaSource } from "@t3tools/client-runtime/media-source";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { classifyToolActivity } from "@t3tools/shared/toolActivity";
-import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
+import { commandIndicatesFailure, toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
 
 import {
   summarizeT3ToolCalls,
@@ -281,10 +281,7 @@ function workEntryIndicatesToolFailureFromOutput(
   if (item?.type === "command_execution") {
     // The exit code outranks text in the output or the command itself.
     if (item.exitCode !== undefined) return item.exitCode !== 0;
-    if (item.outputIndicatesFailure) return true;
-    if (item.output && toolOutputIndicatesFailure(item.output.slice(0, 32_768))) {
-      return true;
-    }
+    if (commandIndicatesFailure(item)) return true;
   }
   const output = includeCommand
     ? [entry.detail, entry.command].filter(Boolean).join("\n")
@@ -397,21 +394,9 @@ function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupActio
 }
 
 export function workEntryViewedImagePath(entry: WorkLogPresentationEntry): string | null {
-  const viewedImagePath = entry.viewedImagePath?.trim();
-  if (
-    viewedImagePath !== undefined &&
-    !/[\r\n]/.test(viewedImagePath) &&
-    isWorkspaceImagePreviewPath(viewedImagePath)
-  ) {
-    return viewedImagePath;
-  }
-  const detail = entry.detail?.trim();
-  return toolGroupAction(entry) === "read" &&
-    detail !== undefined &&
-    !/[\r\n]/.test(detail) &&
-    isWorkspaceImagePreviewPath(detail)
-    ? detail
-    : null;
+  const path = viewedImagePreviewPath(entry.viewedImagePath);
+  if (path !== undefined) return path;
+  return toolGroupAction(entry) === "read" ? (viewedImagePreviewPath(entry.detail) ?? null) : null;
 }
 
 /** Distinct images the agent opened across a tool group, in viewing order. */

@@ -44,6 +44,7 @@ describe("resumeThread", () => {
     expect(result._tag).toBe("Success");
     expect(calls.map((call) => call.command)).toEqual(["startTurn", "resumeQueue"]);
     expect(calls[0]?.input).toMatchObject({
+      message: { text: "", attachments: [] },
       manualContinuationOfRunId: runId,
       dispatchMode: "start",
     });

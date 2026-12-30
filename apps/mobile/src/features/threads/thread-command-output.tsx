@@ -4,6 +4,7 @@ import type React from "react";
 import { useMemo, useRef } from "react";
 import { ScrollView, View } from "react-native";
 
+import { CopyTextButton } from "./CopyTextButton";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -37,7 +38,7 @@ export function ThreadCommandOutput(props: {
     () => terminalOutputSpans(text, TERMINAL_PALETTES[props.themeAppearance]),
     [text, props.themeAppearance],
   );
-  if (text.length === 0) {
+  if (text.length === 0 && data?.savedOutputPath === undefined) {
     const message = error
       ? `Couldn't load output: ${error}`
       : data === null
@@ -87,6 +88,18 @@ export function ThreadCommandOutput(props: {
           )}
         </Text>
       </ScrollView>
+      {data?.savedOutputPath !== undefined ? (
+        <CommandOutputNotice path={data.savedOutputPath} />
+      ) : null}
+    </View>
+  );
+}
+
+export function CommandOutputNotice({ path }: { readonly path: string | null }) {
+  return (
+    <View className="flex-row flex-wrap items-center gap-2">
+      <Text className="text-xs text-foreground-muted">Output truncated</Text>
+      {path ? <CopyTextButton accessibilityLabel="Copy log path" text={path} /> : null}
     </View>
   );
 }

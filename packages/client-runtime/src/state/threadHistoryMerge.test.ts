@@ -132,6 +132,33 @@ describe("threadHistoryMerge", () => {
     ]);
   });
 
+  it("takes a same-revision expiry once and never restores a stale or inherited body", () => {
+    const local = row(0);
+    if (local.item.type !== "command_execution") throw new Error("Expected command fixture");
+    const expired = {
+      ...local,
+      item: { ...local.item, output: "[Tool output expired]", outputExpired: true },
+    };
+    const projection = { ...v2Projection, turnItems: [local.item], visibleTurnItems: [local] };
+    const merged = mergeOlderHistoryIntoProjection(projection, [expired]);
+    expect(merged.turnItems[0]).toBe(expired.item);
+    expect(merged.visibleTurnItems[0]?.item).toBe(expired.item);
+    expect(mergeOlderHistoryIntoProjection(merged, [local])).toBe(merged);
+    const changed = {
+      ...expired,
+      item: { ...expired.item, updatedAt: DateTime.makeUnsafe("2026-06-19T00:00:00Z") },
+    };
+    expect(mergeOlderHistoryIntoProjection(projection, [changed])).toBe(projection);
+    const inherited = {
+      ...expired,
+      sourceThreadId: "source" as never,
+      visibility: "inherited" as const,
+    };
+    expect(mergeOlderHistoryIntoProjection(projection, [inherited]).turnItems).toEqual([
+      local.item,
+    ]);
+  });
+
   it("fills inherited activity without confusing identical item IDs from different source threads", () => {
     const inherited = (index: number) => ({
       ...row(index),
