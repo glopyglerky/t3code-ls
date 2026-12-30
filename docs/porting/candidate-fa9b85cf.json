@@ -1,0 +1,655 @@
+{
+  "detected": "fa9b85cfbd4e47ad320d25cb0c896f473c612a04",
+  "integrated": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified": null,
+  "paths": [
+    {
+      "path": "apps/mobile/src/features/settings/ThreadSettingsSections.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "f9a0aafedcb51a9bcd87f7d1b1bcf370caa735ea",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/mobile/src/features/settings/ThreadSettingsSections.tsx",
+      "upstreamBlob": "3dc4e5f7a3a3ebe1f82d998b612ae60a87407b12"
+    },
+    {
+      "path": "apps/mobile/src/features/settings/settings-search.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "deeae1f76f1af6a4fc8447b76693ff8da8eb2c0e",
+      "status": "candidate-test",
+      "upstreamPath": "apps/mobile/src/features/settings/settings-search.test.ts",
+      "upstreamBlob": "7ee339c71a947d50bb4a882bc1bb5b5ac95789da"
+    },
+    {
+      "path": "apps/mobile/src/features/settings/settings-search.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "162ee97a3b8fd5d90fe17b1387647af961ee1a5d",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/mobile/src/features/settings/settings-search.ts",
+      "upstreamBlob": "434cbc0cee79bf9b24195217860590ede2c9405e"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/resume-thread.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "5f11a7584bd1772c5be28691af94f59b03094546",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/resumeThread.test.ts",
+      "upstreamBlob": "f948204a655b01d75dad0cf43806c53d60ce611a"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/resume-thread.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "94bed891d7ae498b2cc0d56efd052a90857c6cce",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/state/resumeThread.ts",
+      "upstreamBlob": "3c907a9a7b6f6c1f6a770dbcf82d111b03330f46"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/thread-command-output.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "d7c582afd05782b52db880c2db65cd09970f8984",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/mobile/src/features/threads/thread-command-output.tsx",
+      "upstreamBlob": "b1692518173d5a926f12e5bd40f45bb91492835b"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/thread-work-log.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "ea6b74510b6059efcae164ccc04bdb3b3a055c64",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/mobile/src/features/threads/thread-work-log.tsx",
+      "upstreamBlob": "8b4d5bcd55ce02470b2e6032f45652268478958f"
+    },
+    {
+      "path": "apps/mobile/src/lib/threadActivity.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "56060abf6cba0963968be12093f7fafdc378d215",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/work-log/threadFeed.ts",
+      "upstreamBlob": "d752d1fa8b678b0bb3636e8db92ea003dbef9c7c"
+    },
+    {
+      "path": "apps/mobile/src/lib/threadActivity.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "0669a40a23cd22a53e1ff44c54ab627a8d66c837",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/work-log/threadFeed.ts",
+      "upstreamBlob": "d752d1fa8b678b0bb3636e8db92ea003dbef9c7c"
+    },
+    {
+      "path": "apps/web/src/components/ChatView.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "2acba70c539fcd56f151157bebb55387a272f442",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/ChatView.tsx",
+      "upstreamBlob": "c627914154344ddcb71fd6ba46f4f00477f176ba"
+    },
+    {
+      "path": "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "3ca2d6c20643ba89cb2bd31fab0845ded806b5c4",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
+      "upstreamBlob": "98b5ece265e6039045dba06d36520bb36cd328d6"
+    },
+    {
+      "path": "apps/web/src/components/chat/CommandOutputPanel.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "e9592045da43c92716315fc73e9f78d6298b3fc8",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/chat/CommandOutputPanel.tsx",
+      "upstreamBlob": "e1f82e9a73c1364562102efb828b2c5eb8d284fe"
+    },
+    {
+      "path": "apps/web/src/components/chat/MessagesTimeline.logic.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "24f9cdc220d2f3fcd61cc37948c7645864898c06",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/chat/MessagesTimeline.logic.ts",
+      "upstreamBlob": "a5d31b7a9b22ea9f6e42c4b53e50685b5137bc43"
+    },
+    {
+      "path": "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "a21328a66e14c833a28a9522f15ad6a78d78d4a7",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+      "upstreamBlob": "cd49b16cc3c9a0a872d590b576be7f65476327df"
+    },
+    {
+      "path": "apps/web/src/components/chat/V2ItemInspector.test.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "51bddead8439a24afeb0bf7cd0ebc7035f651b9f",
+      "status": "candidate-test",
+      "upstreamPath": "apps/web/src/components/chat/V2ItemInspector.tsx",
+      "upstreamBlob": "b96844c26643b88421a917b4dec262bf7a379052"
+    },
+    {
+      "path": "apps/web/src/components/chat/V2ItemInspector.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "5ffa3b6aeccc6b6da3ca7347ff3d0ba622b35c45",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/chat/V2ItemInspector.tsx",
+      "upstreamBlob": "b96844c26643b88421a917b4dec262bf7a379052"
+    },
+    {
+      "path": "apps/web/src/components/chat/useComposerResume.browser.test.tsx",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "538cdc0384e1be2f049c56dad6a97400ffef1690",
+      "status": "candidate-test",
+      "upstreamPath": "apps/web/src/components/chat/useComposerResume.browser.test.tsx",
+      "upstreamBlob": "384269df41b9d41d16468abda914caa1937b4de7"
+    },
+    {
+      "path": "apps/web/src/components/chat/useComposerResume.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "7dac1a5d8e105d9137629e4006533b8163503b4e",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/web/src/components/chat/useComposerResume.ts",
+      "upstreamBlob": "c558e3128dcd17813d189403b427e84e17814e29"
+    },
+    {
+      "path": "apps/web/src/lib/contextWindow.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "516d09907dad43e213e3465bf7570804c2bcaa85",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/contextWindow.ts",
+      "upstreamBlob": "95862d0005e7170e8badb08ef53438c19b9cc166"
+    },
+    {
+      "path": "packages/client-runtime/src/operations/commands.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "a56e2c77f64ab90ff0b839f0c4b60170b6282afa",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/operations/commands.test.ts",
+      "upstreamBlob": "079b65949cfd08cb6deb7d2a3b9ec193f5a8653a"
+    },
+    {
+      "path": "packages/client-runtime/src/operations/commands.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "d2829346402b6bbc1329ca3ca1c48a1a1a8a422c",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/operations/commands.ts",
+      "upstreamBlob": "16e81c1c54d4af8a53804fbb84282f572ca632cc"
+    },
+    {
+      "path": "packages/client-runtime/src/state/commandOutput.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "b9a174e9afd8c697b104f8efb59d6c447e7f4bfc",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/commandOutput.test.ts",
+      "upstreamBlob": "fc24ea69db701f8ab6cffe3693c53b73d5a4fda4"
+    },
+    {
+      "path": "packages/client-runtime/src/state/commandOutput.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "b81f942f5dc24d460f77e18e710bc3d43e43a69e",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/state/commandOutput.ts",
+      "upstreamBlob": "e980e0e895ada6cb1aa1840267df0aae3d4a6630"
+    },
+    {
+      "path": "packages/client-runtime/src/state/contextWindow.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "8c7cbe969f0122ccdf9c59d1e9880c03347abcce",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/contextWindow.test.ts",
+      "upstreamBlob": "090096b4acc1bca57a57aa6ec941032013e65ab5"
+    },
+    {
+      "path": "packages/client-runtime/src/state/contextWindow.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "396f62114c546b87f5fe84ebd74a0ae6783de968",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/state/contextWindow.ts",
+      "upstreamBlob": "95862d0005e7170e8badb08ef53438c19b9cc166"
+    },
+    {
+      "path": "packages/client-runtime/src/state/threadExecution.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "545c0bae597a6d1635974a932479b13e778b77fe",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/threadExecution.test.ts",
+      "upstreamBlob": "a8084733495de5d940a9c3f3e90c2b8dfd8c9000"
+    },
+    {
+      "path": "packages/client-runtime/src/state/threadExecution.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "ba7008cd01ef0ac0151384fe519a1a0312b85dfc",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/state/threadExecution.ts",
+      "upstreamBlob": "328599b96e4e18fb8d87c21b884c3747e869c3b8"
+    },
+    {
+      "path": "packages/client-runtime/src/state/threadHistoryMerge.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "1baa4868610e75b2a75d644713bec259a1cecdf6",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/state/threadHistoryMerge.test.ts",
+      "upstreamBlob": "c36d3f536a6af0bafb2a9cc2e52bd927f578b16a"
+    },
+    {
+      "path": "packages/client-runtime/src/state/threadHistoryMerge.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "ac93ac3a679cfa47b6cfa5c08bcbe4731cbe1741",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/state/threadHistoryMerge.ts",
+      "upstreamBlob": "abd66e233f75e7405e63806d1c5d6a6bd0013fdc"
+    },
+    {
+      "path": "packages/client-runtime/src/work-log/itemDetail.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "89bc3c193bd6dffbc90d881bd141011c38f6b3b5",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/work-log/itemDetail.test.ts",
+      "upstreamBlob": "355c6527154dbb5d3fb6f0eb16a30d615342ed13"
+    },
+    {
+      "path": "packages/client-runtime/src/work-log/itemDetail.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "3da7abae9ea4e2d0584b696ecb1e3a15473f1c2a",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/work-log/itemDetail.ts",
+      "upstreamBlob": "2dfaeceea15776a9a2c8b5973fb03fb52b38bd67"
+    },
+    {
+      "path": "packages/client-runtime/src/work-log/presentation.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "cf9090d439702a8baa0b3254fe4a766f30a5b00f",
+      "status": "candidate-test",
+      "upstreamPath": "packages/client-runtime/src/work-log/presentation.test.ts",
+      "upstreamBlob": "b4a322f64e12149d4b00a04b0053919569bef360"
+    },
+    {
+      "path": "packages/client-runtime/src/work-log/presentation.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "639414618c120f2faac8f59c3f0bcad758b6da15",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/client-runtime/src/work-log/presentation.ts",
+      "upstreamBlob": "9811313128ca78e9d767e0955ffd10704bb6ba0b"
+    },
+    {
+      "path": "packages/contracts/src/orchestrationV2.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "1b5357655a617cc6e636ad16b0d0e45065ef39ce",
+      "status": "candidate-test",
+      "upstreamPath": "packages/contracts/src/orchestrationV2.test.ts",
+      "upstreamBlob": "5221f921f60bd91234ebf28d41f7de0812bf6476"
+    },
+    {
+      "path": "packages/contracts/src/orchestrationV2.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "86dc541c3f4acbf5aaac8da73fb2a828dfc2c200",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/contracts/src/orchestrationV2.ts",
+      "upstreamBlob": "af937cddfb3bbf6f95aaf8e52d8b5a3588b4bca9"
+    },
+    {
+      "path": "packages/contracts/src/settings.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "2c32ef305d9535d5497aba37222b9c2949a2f952",
+      "status": "candidate-test",
+      "upstreamPath": "packages/contracts/src/settings.test.ts",
+      "upstreamBlob": "d5b7f29962b613471c682cb683671819bd08e0f8"
+    },
+    {
+      "path": "packages/shared/package.json",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "fa665fdc9cdaf9e1223cc069603a8f3603dcef8a",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/shared/package.json",
+      "upstreamBlob": "270161b2671d6f6aafe083f8cd08b5bc471161d0"
+    },
+    {
+      "path": "packages/shared/src/claudeCompaction.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "3600dbaaa483f0edf31f98f4ac420a7e789196b8",
+      "status": "oracle-identical",
+      "upstreamPath": "packages/shared/src/claudeCompaction.ts",
+      "upstreamBlob": "3600dbaaa483f0edf31f98f4ac420a7e789196b8"
+    },
+    {
+      "path": "packages/shared/src/commandOutput.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "7ecf7380a336c5f658e825d7a5ff3da697c44c67",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/shared/src/commandOutput.ts",
+      "upstreamBlob": "15add2a7bac58cdcf4f7cf460b74c8bed055de92"
+    },
+    {
+      "path": "packages/shared/src/mediaPreview.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "e6ac673c6036b6ec9de77b1be905bee7808c532a",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/shared/src/mediaPreview.ts",
+      "upstreamBlob": "32809c36a287ca0ee3bed2d518c6f67a798a615c"
+    },
+    {
+      "path": "packages/shared/src/orchestrationV2ManualContinuation.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "056933fccd6c958987e5cf3d01bbce137b42d74b",
+      "status": "candidate-test",
+      "upstreamPath": "packages/shared/src/orchestrationV2ManualContinuation.test.ts",
+      "upstreamBlob": "2e7b2fa5b827eb268cbeaf85e49dad9acf16cfb0"
+    },
+    {
+      "path": "packages/shared/src/orchestrationV2ManualContinuation.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "2763f7a75e1c644569598d320a729485f57a6dea",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/shared/src/orchestrationV2ManualContinuation.ts",
+      "upstreamBlob": "92887db8fe56670805b0b72b33992e15db441d1f"
+    },
+    {
+      "path": "packages/shared/src/toolOutput.test.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "ec4d497929c2083ec12ce9681a566d273ace6068",
+      "status": "candidate-test",
+      "upstreamPath": "packages/shared/src/toolOutput.test.ts",
+      "upstreamBlob": "dc3383e1306e9a7da990399cf57d0d6553299e41"
+    },
+    {
+      "path": "packages/shared/src/toolOutput.ts",
+      "commit": "1288ccfe4da879cc25211dca7b3bc4ff118da77f",
+      "blob": "a5b54494ccb38a6a6367ba9dea38bc46b43a516e",
+      "status": "candidate-adaptation",
+      "upstreamPath": "packages/shared/src/toolOutput.ts",
+      "upstreamBlob": "8032d2b9f5ed47d2d4f05e37a5d2ffddd894dfb0"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "7172f08c88065bec420d3a0fef579c8f1d596631",
+      "status": "adapted test",
+      "upstreamPath": "apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts",
+      "upstreamBlob": "34f4819b756f485ad3355a415cfe3c6e5fafa96d"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "b63e8149950d4db9d76136d099651f8d4718ceef",
+      "status": "adapted test",
+      "upstreamPath": "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts",
+      "upstreamBlob": "c3db0024bfbeaba3fedefdb7c3d3fbb604e6cd3e"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/EffectOutbox.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "ec9094baa325e8fbe75a82fbcdfdf1ad29e8a15f",
+      "status": "new fixture",
+      "upstreamPath": "apps/server/src/orchestration-v2/EffectOutbox.test.ts",
+      "upstreamBlob": "647c387a6d891bfdc8b8105e1a1d83f4ed76605b"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "4e9cc1f01e9f4230620436102f6649ae4a05cd2b",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "upstreamBlob": "1126936f6d2c519b26ec04e656507182269a9510"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/EffectWorker.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "8917a395fb48a4926cdefa0c50e26f1b4cf525de",
+      "status": "adapted test",
+      "upstreamPath": "apps/server/src/orchestration-v2/EffectWorker.test.ts",
+      "upstreamBlob": "dfb5bb37633373430247e262bf9deb0d658bad40"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "bbe8e199ad43ece0bd6810d1f920e27a7414184a",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "upstreamBlob": "7675dda9bbc65c85bcfdc1b952c020c479c5f240"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/EventSink.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "e132f996c7864c3327f48e3621256f05851264c6",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/EventSink.ts",
+      "upstreamBlob": "3411d7ab1f66ff8e0644f65694d592de2ee52c67"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/NativeProjectionStore.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "24fdb3fdbfb5c1bd965d522fb62560df7dcd6ad8",
+      "status": "adapted implementation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "e4655ba45f07741d1c340a75877c9b8afb77af92",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "upstreamBlob": "1546e456a39234ecbec087e7fbb8652bbbdbc1ee"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "aab9cb5adfdd0754b1ae317fa36af47c876fcca9",
+      "status": "adapted test",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
+      "upstreamBlob": "034f297569c627778efefe912718f0f720bc3bae"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "6f75f51cb21fc05bca299d96cc2b4825df1df97a",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "upstreamBlob": "d9fa3fcd3b3f91b22d85d69d8bbbd9aa5a10e934"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "154ae4c6e9cf341c7ba60a857ff19d2c39d43bd2",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "264742a09727838861fcf2e1d17d77e6057f136c",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "bf57a0eec4ddfeecbef82d8ab409081edfd1a145",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "upstreamBlob": "cb7609fab048b239d9ca71b41740014e664382d8"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "81b76bf1aa2a8b8af5e15b8a34fbf302e77ed4c6",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "f9a5f5e183aeee8ff1db71f10e33e15fafeac6b8",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "243c5f2413a953d74992969223458ca9c3e5c06e",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/RunExecutionService.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "32d10c75bdfcad5cde83476d9775720a5acd8e3a",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/RunExecutionService.ts",
+      "upstreamBlob": "1463480624ca95fd1f0093c5087152bbb7d3ef37"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ThreadDeletion.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "b335ce5a6a8bd4136a16f507ac0b426b92fe576a",
+      "status": "adapted test",
+      "upstreamPath": "apps/server/src/orchestration-v2/ThreadDeletion.test.ts",
+      "upstreamBlob": "7f68076abbaca63f56b4aaf789ee7dcca74cf2e0"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ThreadDeletion.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "a9a9a9bfc74f990e007191e7f814a90b452f9600",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/orchestration-v2/ThreadDeletion.ts",
+      "upstreamBlob": "0ff165efae97cde5852c6e04fa07683a22bf49a6"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ThreadFork.execution.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "2d53a14c93156d0328d612dd67aa235f1aec7939",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/deletedProviderWork.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "fc630defcd6fe72e1acabbe818cd758da35386f3",
+      "status": "new LS adapter",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/threadArtifactOwners.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "3212ba868dd74865ca4d28308f389917b448878b",
+      "status": "new LS adapter",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/project/ProjectService.deletion.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "631b1ae521c9316f41deb931a8895fc426cf09e9",
+      "status": "project deletion caller",
+      "upstreamPath": "apps/server/src/project/ProjectService.deletion.test.ts",
+      "upstreamBlob": "c794837dbf54cab1c9de8233fe1823f31ab19399"
+    },
+    {
+      "path": "apps/server/src/project/ProjectService.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "63df4e4c283ccf415eab3f1777024cebd818aa71",
+      "status": "project deletion caller",
+      "upstreamPath": "apps/server/src/project/ProjectService.ts",
+      "upstreamBlob": "4f57ddbca3668968a783340dcec9b15ebf4a127b"
+    },
+    {
+      "path": "apps/server/src/provider/EventNdjsonLogger.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "af33ba8a41768b9c10bcfaf47cb550999850b967",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/provider/EventNdjsonLogger.ts",
+      "upstreamBlob": "66968d705e682201d24fc6f379b35f2cd19c0e84"
+    },
+    {
+      "path": "apps/server/src/storageCleanup.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "f5ecd5e821d9d22114caae9d8f7754c2acde7fde",
+      "status": "adapted test",
+      "upstreamPath": "apps/server/src/storageCleanup.test.ts",
+      "upstreamBlob": "1626cb1d68cf82dbf7fd306bcd3dc4618cd8f3b1"
+    },
+    {
+      "path": "apps/server/src/storageCleanup.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "b6f53c0730783c8b7d435103a688a5d17524bf7c",
+      "status": "adapted implementation",
+      "upstreamPath": "apps/server/src/storageCleanup.ts",
+      "upstreamBlob": "0d369333c6a1ae3ca9268c0a65f4244fbade358f"
+    },
+    {
+      "path": "infra/relay/src/agentActivity/ApnsDeliveries.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "454181177fbf9d01cf225ba5cfa3d10ddf323cce",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "infra/relay/src/agentActivity/ApnsDeliveries.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "acc070e0f4bc31c70d24118f7e9a914c87bab8b9",
+      "status": "adapted implementation",
+      "upstreamPath": "infra/relay/src/agentActivity/ApnsDeliveries.ts",
+      "upstreamBlob": "c44bd960c947f10cce2745b20ed4c8fdc68f5265"
+    },
+    {
+      "path": "infra/relay/src/agentActivity/DeliveryAttempts.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "ce76a3fd7b07fe63d7804f1df777d704aac31738",
+      "status": "adapted test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "infra/relay/src/agentActivity/DeliveryAttempts.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "bfb50f00705d5b4d62ba06419f6c843335f76762",
+      "status": "adapted implementation",
+      "upstreamPath": "infra/relay/src/agentActivity/DeliveryAttempts.ts",
+      "upstreamBlob": "2e5824c6ab0fcfab65bc0c57f0976f70965b1397"
+    },
+    {
+      "path": "packages/provider-acp/src/server/adapter.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "6661aef1d91bf8450cf10d3c7209dfb6fdc6a351",
+      "status": "adapted implementation",
+      "upstreamPath": "packages/provider-acp/src/server/adapter.ts",
+      "upstreamBlob": "3ae7b21f63032de6f958fec977f12e68c3bcc645"
+    },
+    {
+      "path": "packages/provider-acp/src/server/runtimeModel.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "73b4194c2e58da09a31c64efc84ba94fe20648ed",
+      "status": "adapted implementation",
+      "upstreamPath": "packages/provider-acp/src/server/runtimeModel.ts",
+      "upstreamBlob": "038c0791321bff388f8a3f13f60efa2561e77910"
+    },
+    {
+      "path": "packages/provider-core/src/server/providerAuthFlow.test.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "08713c9eb67a0bf6a46a1a9eee43868b220c2b42",
+      "status": "adapted test",
+      "upstreamPath": "packages/provider-core/src/server/providerAuthFlow.test.ts",
+      "upstreamBlob": "6430c783249b8e722d25be2e7bf8d8b9d996b338"
+    },
+    {
+      "path": "packages/provider-core/src/server/providerAuthFlow.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "44c5c9c9bd5ea67e6f78cccd23f550a03b6fc279",
+      "status": "adapted implementation",
+      "upstreamPath": "packages/provider-core/src/server/providerAuthFlow.ts",
+      "upstreamBlob": "e5e945e42a9a846067c69d98054d4414862789a5"
+    },
+    {
+      "path": "packages/provider-opencode/src/server/v2/adapter.ts",
+      "commit": "e45e9093133f144b9f7cc4bd6e740d34d2dd79c5",
+      "blob": "dfa79743f43a39492125c0ff7d0f3802371da518",
+      "status": "adapted implementation",
+      "upstreamPath": "packages/provider-opencode/src/server/v2/adapter.ts",
+      "upstreamBlob": "9cd4747ee098774a97f43b644163abeeac4f2f4b"
+    }
+  ]
+}
