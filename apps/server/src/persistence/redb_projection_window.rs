@@ -1019,7 +1019,7 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                     }
                 }
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
         ProjectionWindowQuery::AttachmentOwners {
             thread_ids,
@@ -1040,7 +1040,7 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                     }
                 }
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
         ProjectionWindowQuery::AnchorThread { item_id } => Ok(
             json!({"thread_id": read_metadata(session, ITEMS, &item_id).await?
@@ -1069,11 +1069,11 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                         )
                         .await?
                         .ok_or(Error::IncompatibleStore)?;
-                        result.push(text(&row.row, "payload_json")?);
+                        result.push(Value::String(text(&row.row, "payload_json")?));
                     }
                 }
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
         ProjectionWindowQuery::ForkBoundary {
             thread_id,
@@ -1220,7 +1220,7 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                     "message_id": if ["user_message", "assistant_message"].contains(&kind.as_str()) { payload.get("messageId").cloned().unwrap_or(Value::Null) } else { Value::Null },
                 }));
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
     }
 }
