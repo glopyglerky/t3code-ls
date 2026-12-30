@@ -2853,7 +2853,7 @@ dependencies = [
 [[package]]
 name = "redb"
 version = "5.0.1"
-source = "git+https://github.com/glopyglerky/omdb?rev=801cd01e60dbc9d6c223b917166c45d3ee210cc0#801cd01e60dbc9d6c223b917166c45d3ee210cc0"
+source = "git+https://github.com/glopyglerky/omdb?rev=7198309c979dee298d78611e3c3f01303b47b083#7198309c979dee298d78611e3c3f01303b47b083"
 dependencies = [
  "libc",
 ]

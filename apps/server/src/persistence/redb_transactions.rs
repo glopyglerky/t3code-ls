@@ -22,7 +22,7 @@ const MAX_PAGE_ROWS: u32 = 4096;
 const MAX_IDLE: Duration = Duration::from_secs(300);
 const MAX_SAVEPOINTS: usize = 64;
 const DEFAULT_LOCK_TIMEOUT_MS: u64 = 5000;
-pub(crate) const OMDB_REVISION: &str = "801cd01e60dbc9d6c223b917166c45d3ee210cc0";
+pub(crate) const OMDB_REVISION: &str = "7198309c979dee298d78611e3c3f01303b47b083";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
