@@ -125,3 +125,7 @@ or add speculative attribution comments. Carry this rule into worker handoffs.
 - Do not resume unrelated work, schedules or agents to perform housekeeping. Preserve source revisions, first failures, receipts and rollback boundaries.
 - Do not publish, deploy, rename repositories, rewrite history or change visibility/license unless the user has authorized that exact scope. Do not send messages to others without authorization.
 
+
+## Storage and performance acceptance
+
+Every candidate must maintain or improve end-to-end performance against current upstream T3 Code with applicable Labs optimizations (including old tool-call deletion) enabled, and against the previous accepted LS revision. Compare equivalent hardware, workloads, retention and durability. Missing evidence blocks acceptance. Run `node tools/check-storage-performance-parity.mjs report.json` on measured comparison reports; this checker does not itself collect evidence or qualify a release. Preserve active execution, user messages and recovery evidence; measure disposable bytes before changing retention. Never clean installed user state during qualification.
