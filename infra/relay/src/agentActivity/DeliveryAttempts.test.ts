@@ -3,6 +3,8 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Redacted from "effect/Redacted";
 
 import * as RelayDb from "../db.ts";
@@ -171,7 +173,7 @@ describe("DeliveryAttempts", () => {
     );
   });
 
-  const pruneWith = (batches: ReadonlyArray<number>) => {
+  const pruneWith = (batches: ReadonlyArray<number>, delay = 0) => {
     const deleteCalls: number[] = [];
     const fakeDb = {
       delete: () => ({
@@ -179,7 +181,9 @@ describe("DeliveryAttempts", () => {
           returning: () => {
             const size = batches[deleteCalls.length] ?? 0;
             deleteCalls.push(size);
-            return Effect.succeed(Array.from({ length: size }, (_, index) => ({ id: `${index}` })));
+            return Effect.sleep(delay).pipe(
+              Effect.as(Array.from({ length: size }, (_, index) => ({ id: `${index}` }))),
+            );
           },
         }),
       }),
@@ -200,17 +204,34 @@ describe("DeliveryAttempts", () => {
     const full = DeliveryAttempts.DELIVERY_ATTEMPT_PRUNE_BATCH_SIZE;
     const { run, deleteCalls } = pruneWith([full, 12]);
     return Effect.gen(function* () {
-      expect(yield* run).toBe(full + 12);
+      const fiber = yield* run.pipe(Effect.forkChild);
+      yield* TestClock.adjust(1_999);
+      expect(deleteCalls).toEqual([full]);
+      yield* TestClock.adjust(1);
+      expect(yield* Fiber.join(fiber)).toBe(full + 12);
       expect(deleteCalls).toEqual([full, 12]);
     });
   });
 
-  it.effect("caps each run at the batch limit while a backlog remains", () => {
+  it.effect("paces a backlog for at most two minutes", () => {
     const full = DeliveryAttempts.DELIVERY_ATTEMPT_PRUNE_BATCH_SIZE;
-    const { run, deleteCalls } = pruneWith(Array.from({ length: 10 }, () => full));
+    const { run, deleteCalls } = pruneWith(Array.from({ length: 80 }, () => full));
     return Effect.gen(function* () {
-      expect(yield* run).toBe(full * DeliveryAttempts.DELIVERY_ATTEMPT_PRUNE_MAX_BATCHES);
-      expect(deleteCalls).toHaveLength(DeliveryAttempts.DELIVERY_ATTEMPT_PRUNE_MAX_BATCHES);
+      const fiber = yield* run.pipe(Effect.forkChild);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* Fiber.join(fiber)).toBe(full * 61);
+      expect(deleteCalls).toHaveLength(61);
+    });
+  });
+
+  it.effect("leaves the next batch for cron when the database slows down", () => {
+    const full = DeliveryAttempts.DELIVERY_ATTEMPT_PRUNE_BATCH_SIZE;
+    const { run, deleteCalls } = pruneWith([full, full], 2_000);
+    return Effect.gen(function* () {
+      const fiber = yield* run.pipe(Effect.forkChild);
+      yield* TestClock.adjust(2_000);
+      expect(yield* Fiber.join(fiber)).toBe(full);
+      expect(deleteCalls).toEqual([full]);
     });
   });
 
@@ -233,7 +254,7 @@ describe("DeliveryAttempts", () => {
         Effect.flip,
       );
       expect((error.cause as { readonly query: string }).query).toMatch(
-        /"relay_delivery_attempts"\."id" in \(select "id" from "relay_delivery_attempts" where "relay_delivery_attempts"\."created_at" < \$1 limit \$2\)/,
+        /"relay_delivery_attempts"\."id" in \(select "id" from "relay_delivery_attempts" where "relay_delivery_attempts"\."created_at" < \$2 limit \$3\)/,
       );
     }).pipe(Effect.scoped),
   );

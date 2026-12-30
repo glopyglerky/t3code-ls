@@ -2854,21 +2854,23 @@ it.effect.each([
     }),
 );
 
-it.effect("records a finished run as failed when its ownership check cannot be read", () =>
-  Effect.gen(function* () {
-    const { observed } = yield* captureRootRunTermination({
-      key: "finalize-guard-read-failure",
-      shouldFinalizeRun: () =>
-        Effect.fail(
-          new ProjectionStore.ProjectionStoreReadError({
-            threadId: ThreadId.make("thread:finalize-guard-read-failure"),
-            cause: "database unavailable",
-          }),
-        ),
-      events: (ids) => Stream.make(rootTerminalEvent(ids, "completed")),
-    });
-    assert.include(observed, "run:failed");
-  }),
+it.effect(
+  "retains the provider outcome under the transactional guard when the ownership read fails",
+  () =>
+    Effect.gen(function* () {
+      const { observed } = yield* captureRootRunTermination({
+        key: "finalize-guard-read-failure",
+        shouldFinalizeRun: () =>
+          Effect.fail(
+            new ProjectionStore.ProjectionStoreReadError({
+              threadId: ThreadId.make("thread:finalize-guard-read-failure"),
+              cause: "database unavailable",
+            }),
+          ),
+        events: (ids) => Stream.make(rootTerminalEvent(ids, "completed")),
+      });
+      assert.include(observed, "run:waiting");
+    }),
 );
 
 it.effect("does not refresh pull requests for auxiliary or stale provider terminals", () =>
@@ -3174,7 +3176,7 @@ it.effect("does not interrupt an ended provider when its terminal write fails", 
   Effect.gen(function* () {
     const interrupts = yield* Ref.make(0);
     const writes = yield* Ref.make(0);
-    const { observed } = yield* captureRootRunTermination({
+    const { observed, committedEffects } = yield* captureRootRunTermination({
       key: "terminal-write-failure",
       shouldFinalizeRun: () => Effect.succeed(true),
       events: (ids) => Stream.make(rootTerminalEvent(ids, "completed")),
@@ -3188,8 +3190,65 @@ it.effect("does not interrupt an ended provider when its terminal write fails", 
         }),
     });
     assert.equal(yield* Ref.get(interrupts), 0);
-    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+    assert.deepEqual(observed, ["run:waiting", "pull-requests-refreshed"]);
+    assert.equal(committedEffects.length, 1);
+    assert.equal(committedEffects[0]?.request.type, "checkpoint.capture");
   }),
+);
+
+it.effect.each(["completed", "failed", "cancelled", "interrupted"] as const)(
+  "keeps an observed %s terminal and the matching provider turn if ingestion fails",
+  (status) =>
+    Effect.gen(function* () {
+      const key = `unwritten-terminal:${status}`;
+      const now = yield* DateTime.now;
+      const { observed, finalEvents } = yield* captureRootRunTermination({
+        key,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) =>
+          Stream.fromIterable<ProviderAdapter.ProviderAdapterV2Event>([
+            {
+              type: "provider_turn.updated",
+              driver,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                nodeId: ids.rootNodeId,
+                runAttemptId: ids.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running",
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            rootTerminalEvent(ids, status),
+          ]),
+        ingestNormalized: ({ event }) =>
+          event.type !== "turn.terminal"
+            ? Effect.succeed([])
+            : Effect.fail(
+                new ProviderEventIngestor.ProviderEventPublishError({
+                  providerSessionId: ProviderSessionId.make(`session:${key}`),
+                  eventCount: 1,
+                  cause: new Error("temporary storage failure"),
+                }),
+              ),
+      });
+      assert.deepEqual(observed, [
+        `run:${status === "completed" ? "waiting" : status}`,
+        "pull-requests-refreshed",
+      ]);
+      const turn = finalEvents.find((event) => event.type === "provider-turn.updated");
+      const attempt = finalEvents.find((event) => event.type === "run-attempt.updated");
+      assert.equal(turn?.payload.status, status);
+      assert.equal(attempt?.payload.status, status);
+      assert.deepEqual(turn?.payload.completedAt, attempt?.payload.completedAt);
+      const errors = finalEvents.filter(
+        (event) => event.type === "turn-item.updated" && event.payload.type === "error",
+      );
+      assert.equal(errors.length, status === "failed" ? 1 : 0);
+    }),
 );
 
 it.effect("does not interrupt a provider when ingestion fails before the root turn is known", () =>

@@ -1,3 +1,4 @@
+import { readArtifactOwners, type ArtifactOwners } from "./threadArtifactOwners.ts";
 import type { ProjectionAuditTable, ProjectionRecoveryRows } from "./ProjectionRecoveryRows.ts";
 import * as SqliteProjectionRecoveryRows from "./SqliteProjectionRecoveryRows.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
@@ -760,6 +761,11 @@ export interface ProjectionStoreV2Shape {
       readonly exclude?: ReadonlyArray<string>;
     },
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  readonly getArtifactOwners: (
+    includeScopes: boolean,
+  ) => Effect.Effect<ArtifactOwners, ProjectionStoreV2Error>;
+  /** Startup only, after live threads have read any shared sessions. */
+  readonly endDeletedThreadProviderWork: Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getUnreadableThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
@@ -2351,6 +2357,10 @@ export function makeProjectionRecovery(reader: ProjectionRecoveryRows) {
     getLimitRecoveryCandidates,
     getLimitRecoveryWakeAt,
     getRecoveryThreadIds,
+    getArtifactOwners: (includeScopes: boolean) =>
+      readArtifactOwners(reader, includeScopes).pipe(
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      ),
     getUnreadableThreadIds,
   };
 }
@@ -7072,10 +7082,50 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       ),
     });
 
+    const endDeletedThreadProviderWork = Effect.gen(function* () {
+      const deletedAt = (table: string) => sql`(
+        SELECT deleted_at FROM orchestration_v2_projection_threads AS owner
+        WHERE owner.thread_id = ${sql(table)}.thread_id
+      )`;
+      const turnEndedAt = deletedAt("orchestration_v2_projection_provider_turns");
+      yield* sql`
+        UPDATE orchestration_v2_projection_provider_turns
+        SET status = 'cancelled',
+          completed_at = ${turnEndedAt},
+          payload_json = json_set(
+            payload_json, '$.status', 'cancelled', '$.completedAt', ${turnEndedAt}
+          )
+        -- LS stores pending and running turns. Isolate malformed JSON from other owners.
+        WHERE status IN ('pending', 'running') AND ${turnEndedAt} IS NOT NULL
+          AND json_valid(payload_json)
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_provider_threads
+          INDEXED BY orchestration_v2_projection_provider_threads_instance_status_idx
+        SET status = 'idle', payload_json = json_set(payload_json, '$.status', 'idle')
+        WHERE status = 'active'
+          AND ${deletedAt("orchestration_v2_projection_provider_threads")} IS NOT NULL
+          AND json_valid(payload_json)
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_provider_sessions
+          INDEXED BY orchestration_v2_projection_provider_sessions_instance_status_idx
+        SET status = 'stopped', payload_json = json_set(payload_json, '$.status', 'stopped')
+        WHERE status NOT IN ('stopped', 'error')
+          AND ${deletedAt("orchestration_v2_projection_provider_sessions")} IS NOT NULL
+          AND json_valid(payload_json)
+      `;
+    }).pipe(
+      sql.withTransaction,
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      Effect.withSpan("ProjectionStore.endDeletedThreadProviderWork"),
+    );
+
     const {
       getLimitRecoveryCandidates,
       getLimitRecoveryWakeAt,
       getRecoveryThreadIds,
+      getArtifactOwners,
       getUnreadableThreadIds,
     } = makeProjectionRecovery(yield* SqliteProjectionRecoveryRows.make);
 
@@ -7315,6 +7365,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
+      endDeletedThreadProviderWork,
+      getArtifactOwners: readOnReader(getArtifactOwners),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
       getThreadSnapshot: readOnReader(getThreadSnapshot),
       getThreadSnapshotWindow: readOnReader(getThreadSnapshotWindow),

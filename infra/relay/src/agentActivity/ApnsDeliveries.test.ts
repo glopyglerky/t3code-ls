@@ -755,14 +755,7 @@ describe("ApnsDeliveries", () => {
         apnsReason: "Stale APNs delivery job skipped.",
       });
       expect(executeCount).toBe(0);
-      expect(attempts).toMatchObject([
-        {
-          kind: "live_activity_update",
-          sourceJobId: "job-update-stale-token",
-          token: "stale-activity-token",
-          apnsReason: "Stale APNs delivery job skipped.",
-        },
-      ]);
+      expect(attempts).toEqual([]);
     }).pipe(
       Effect.provide(
         layerFor({
@@ -998,6 +991,7 @@ describe("ApnsDeliveries", () => {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
       const result = yield* deliveries.processSignedJob(yield* signed);
 
+      expect(attempts).toEqual([]);
       expect(result.kind).toBe("live_activity_update");
       expect(result.ok).toBe(false);
       expect(result.apnsStatus).toBe(410);

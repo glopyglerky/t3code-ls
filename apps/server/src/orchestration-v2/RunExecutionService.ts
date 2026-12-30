@@ -1034,6 +1034,7 @@ export const layer: Layer.Layer<
           return;
         }
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
+        const terminalObservedAt = yield* Ref.make<DateTime.Utc | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
@@ -1120,6 +1121,7 @@ export const layer: Layer.Layer<
           }
           const providerThread = yield* Ref.get(latestProviderThread);
           const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+          const completedAt = (yield* Ref.get(terminalObservedAt)) ?? (yield* DateTime.now);
           const writeTerminal = (settledTerminal: ProviderTerminalEvent) =>
             writeFinalRunEvents({
               run: input.run,
@@ -1150,6 +1152,7 @@ export const layer: Layer.Layer<
               openRunOwnedSubagents: openSubagents,
               openRunOwnedSubagentsTerminal: terminal,
               terminal: settledTerminal,
+              completedAt,
               failureItemPersisted: settledTerminal.status === "failed",
               refreshAfterTurn,
             }).pipe(
@@ -1588,10 +1591,17 @@ export const layer: Layer.Layer<
           ) {
             yield* Ref.set(latestRootProviderTurn, event.providerTurn);
           }
+          const observedAt = yield* DateTime.now;
+          // Routing has checked the attempt's root turn. Preserve its outcome before either
+          // ingestion or finalization can fail. rootTerminalSeen still means ingestion returned.
+          if (event.type === "turn.terminal") {
+            yield* Ref.set(terminalObservedAt, observedAt);
+            yield* Ref.set(terminalEvent, event);
+          }
           let storedEventCount = 0;
           const deliveredEvent = assistantStreaming.filter(
             event,
-            DateTime.toEpochMillis(yield* DateTime.now),
+            DateTime.toEpochMillis(observedAt),
           );
           const startedRootTurn =
             event.type === "provider_turn.updated" &&
@@ -1663,7 +1673,6 @@ export const layer: Layer.Layer<
             );
           }
           if (event.type === "turn.terminal") {
-            yield* Ref.set(terminalEvent, event);
             yield* Ref.set(rootTerminalSeen, true);
             yield* finalizeRootRun(event);
           }
@@ -1716,12 +1725,14 @@ export const layer: Layer.Layer<
               }),
             ),
             // Server shutdown interrupts the subscription and leaves the run to
-            // restart recovery; every other failure fails the run.
+            // restart recovery. Otherwise a provider terminal takes priority over a write failure.
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterruptsOnly(cause),
               (cause) =>
                 Effect.gen(function* () {
-                  const completedAt = yield* DateTime.now;
+                  const terminal = yield* Ref.get(terminalEvent);
+                  const rootTerminalPersisted = yield* Ref.get(rootTerminalSeen);
+                  const completedAt = (yield* Ref.get(terminalObservedAt)) ?? (yield* DateTime.now);
                   yield* Effect.logWarning("orchestration V2 provider event ingestion failed", {
                     runId: input.run.id,
                     cause,
@@ -1764,10 +1775,25 @@ export const layer: Layer.Layer<
                                     },
                             ),
                           )
-                      : null;
+                      : terminal !== null &&
+                          !rootTerminalPersisted &&
+                          rootProviderTurn?.id === terminal.providerTurnId &&
+                          !isTerminalProviderTurnStatus(rootProviderTurn.status)
+                        ? { ...rootProviderTurn, status: terminal.status, completedAt }
+                        : null;
                   const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                   const openSubagents = yield* Ref.get(openRunOwnedSubagents);
                   const squashed = Cause.squash(cause);
+                  const failedTerminal = makeFailedTerminalEvent(
+                    makeProviderFailure({
+                      cause: squashed,
+                      message:
+                        knownProviderFailureMessage(squashed) ??
+                        userFacingDatabaseErrorMessage(squashed),
+                      class: "unknown",
+                    }),
+                    latestItemOrdinal + 1,
+                  );
                   let nextRetryWarningAt = completedAt;
                   yield* writeFinalRunEvents({
                     run: input.run,
@@ -1782,17 +1808,10 @@ export const layer: Layer.Layer<
                     openRunOwnedSubagents: openSubagents,
                     ...(abandonedProviderTurn === null ? {} : { abandonedProviderTurn }),
                     completedAt,
-                    terminal: makeFailedTerminalEvent(
-                      makeProviderFailure({
-                        cause: squashed,
-                        message:
-                          knownProviderFailureMessage(squashed) ??
-                          userFacingDatabaseErrorMessage(squashed),
-                        class: "unknown",
-                      }),
-                      latestItemOrdinal + 1,
-                    ),
-                    failureItemPersisted: false,
+                    // A lost subscription cannot deliver later child completions.
+                    openRunOwnedSubagentsTerminal: failedTerminal,
+                    terminal: terminal ?? failedTerminal,
+                    failureItemPersisted: terminal?.status === "failed" && rootTerminalPersisted,
                     refreshAfterTurn,
                   }).pipe(
                     // Storage failures can be defects; retry both failure channels.

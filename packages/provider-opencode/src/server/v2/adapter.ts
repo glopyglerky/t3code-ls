@@ -263,13 +263,12 @@ interface ActiveTurn {
   readonly settledInbox: Set<string>;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
-  /** Scope child tool IDs because model-generated IDs can repeat parent IDs. */
+  /** Models may reuse a tool id across threads, turns and subagents. */
   readonly scope: string;
   usedSubagents: boolean;
 }
 
 interface SubagentCall {
-  readonly toolId: string;
   readonly nativeId: string;
   readonly state: ThreadState;
   readonly turn: ActiveTurn;
@@ -2034,7 +2033,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       call.status = status;
       call.completedAt = yield* DateTime.now;
       if (result !== undefined) call.result = result;
-      call.state.calls.delete(call.toolId);
+      call.state.calls.delete(call.nativeId);
       const child = call.child;
       if (child !== undefined) {
         for (const nested of Array.from(child.calls.values())) {
@@ -2087,7 +2086,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           runtimePolicy: subagent.call.turn.input.runtimePolicy,
         },
         providerTurn,
-        { scope: `${child.sessionId}:`, awaitingStart: false },
+        { scope: `${nativeTurnId}:tool:`, awaitingStart: false },
       );
       turn.before = subagent.queued;
       subagent.queued = undefined;
@@ -2626,7 +2625,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       const nativeId = `${turn.scope}${toolId}`;
       const call: SubagentCall = {
-        toolId,
         nativeId,
         state,
         turn,
@@ -2644,7 +2642,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         completedAt: null,
       };
       turn.usedSubagents = true;
-      state.calls.set(toolId, call);
+      state.calls.set(nativeId, call);
       yield* emitSubagent(call);
     });
 
@@ -2683,7 +2681,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.startedAt.set(event.data.id, yield* DateTime.now);
           return yield* emitTool(state, turn, event.data.id, "running");
         case "session.tool.called": {
-          const call = state.calls.get(event.data.id);
+          const call = state.calls.get(`${turn.scope}${event.data.id}`);
           if (call !== undefined) {
             const { input } = event.data;
             call.prompt = stringField(input, "prompt") ?? call.prompt;
@@ -2698,13 +2696,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* emitTool(state, turn, event.data.id, "running");
         }
         case "session.tool.progress": {
-          const call = state.calls.get(event.data.id);
+          const call = state.calls.get(`${turn.scope}${event.data.id}`);
           const childId = stringField(event.data.metadata, "sessionID");
           if (call !== undefined && childId !== undefined) yield* attachChild(call, childId);
           return;
         }
         case "session.tool.success": {
-          const call = state.calls.get(event.data.id);
+          const call = state.calls.get(`${turn.scope}${event.data.id}`);
           if (call !== undefined) {
             const childId = stringField(event.data.metadata, "sessionID");
             if (childId !== undefined) yield* attachChild(call, childId);
@@ -2770,7 +2768,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         case "session.tool.failed": {
           const aborted = event.data.error.type === "aborted";
-          const call = state.calls.get(event.data.id);
+          const call = state.calls.get(`${turn.scope}${event.data.id}`);
           if (call !== undefined) {
             return yield* settleCall(
               call,
@@ -2804,6 +2802,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const tokens = event.data.tokens;
           if (tokens === undefined) return;
           turn.steps += 1;
+          const { input, output, reasoning, cache } = tokens;
+          // Count model-free steps, but keep the last measured context size.
+          if (input + output + reasoning + cache.read + cache.write === 0) return;
           turn.lastStep = tokens;
           turn.usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
           turn.usage.cached += tokens.cache.read;
@@ -4243,7 +4244,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         startedAt,
         completedAt: null,
       };
-      const turn = makeTurn(turnInput, providerTurn, { scope: "", awaitingStart });
+      const turn = makeTurn(turnInput, providerTurn, {
+        scope: `${turnInput.attemptId}:`,
+        awaitingStart,
+      });
       if (streamFailure !== undefined) {
         return yield* new ProviderAdapter.ProviderAdapterEventStreamError({
           driver,

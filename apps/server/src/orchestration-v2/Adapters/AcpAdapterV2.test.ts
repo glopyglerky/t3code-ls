@@ -3021,6 +3021,24 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("keeps the end of long agent chunks, thoughts and whole messages", () =>
+    Effect.gen(function* () {
+      const long = `${"x".repeat(70_000)}END`;
+      for (const response of [answer("answer", long), agentMessage("answer", long)]) {
+        const events = yield* runScriptedTextTurn([thought("thought", long), response]);
+        for (const type of ["reasoning", "assistant_message"] as const) {
+          const items = events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === type
+              ? [event.turnItem]
+              : [],
+          );
+          const item = items.at(-1);
+          assert.isTrue(item !== undefined && "text" in item && item.text === long, type);
+        }
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("ignores a text flush scheduled before an ACP segment resumed", () =>
     Effect.gen(function* () {
       const events = yield* runScriptedTextTurn([

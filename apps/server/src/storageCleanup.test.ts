@@ -1,3 +1,7 @@
+import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
+import { inheritedRuns } from "./orchestration-v2/threadArtifactOwners.ts";
+import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -37,6 +41,7 @@ import { ServerActivation } from "./serverActivation.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  CheckpointScopeId,
   EventId,
   ProjectId,
   ProviderDriverKind,
@@ -348,6 +353,8 @@ const cleanupFixture = (
       storageCleanup,
     };
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
+    let onListRefs: (() => void) | undefined;
+    const scopes = new Map<ThreadId, { id: CheckpointScopeId; cwd: string }[]>();
     let deletedThreads: OrchestrationV2ThreadShell[] = [];
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
@@ -376,7 +383,9 @@ const cleanupFixture = (
               (input.args.includes("remove") || input.args.includes("--porcelain"))
             )
               yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");
-            return yield* git.execute(input);
+            const result = yield* git.execute(input);
+            if (input.operation === "StorageCleanup.listCheckpointRefs") onListRefs?.();
+            return result;
           }),
         statusDetailsLocal: (...args) => {
           fullStatusCalls++;
@@ -398,6 +407,20 @@ const cleanupFixture = (
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        getArtifactOwners: (includeScopes: boolean) =>
+          Effect.sync(() => {
+            const all = new Map(
+              [...deletedThreads, ...threads].map((thread) => [thread.id, thread]),
+            );
+            return {
+              inherited: inheritedRuns(all, includeScopes),
+              scopes,
+              live: new Set(
+                threads.filter((thread) => !thread.deletedAt).map((thread) => thread.id),
+              ),
+              deleted: new Map(deletedThreads.map((thread) => [thread.id, thread])),
+            };
+          }),
         getShellSnapshot: (input?: { location?: string }) =>
           Effect.sync(() => {
             snapshotReads++;
@@ -523,6 +546,12 @@ const cleanupFixture = (
             worktreeOnDelete: false,
           },
         };
+      },
+      onListRefs: (hook: typeof onListRefs) => {
+        onListRefs = hook;
+      },
+      setScope: (threadId: ThreadId, id: CheckpointScopeId) => {
+        scopes.set(threadId, [{ id, cwd: repo }]);
       },
       setThreads: (next: typeof threads) => {
         threads = next;
@@ -1881,6 +1910,14 @@ describe("orphan worktree reports", () => {
               files: null,
             },
           ]);
+          const extra = `${orphan}/new-file`;
+          yield* fixture.fs.writeFileString(extra, "new data".repeat(8192));
+          yield* fixture.fs.utimes(orphan, 1, 1);
+          const refreshed = yield* fixture.service.runNow;
+          expect(refreshed.entries[0]?.bytes).toBe(
+            sizes.reduce((sum, size) => sum + size, 0) + (yield* allocatedBytes(fixture.fs, extra)),
+          );
+          expect(refreshed.bytesFreed).toBe(0);
           expect(report.bytesFreed).toBe(0);
           expect(yield* fixture.fs.readFileString(`${orphan}/tracked.txt`)).toBe("original\n");
           expect(yield* fixture.fs.readFileString(`${outside}/external`)).toBe("outside data");
@@ -3334,6 +3371,131 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.live("expires only old base logs owned exclusively by deleted threads", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.enableFiles();
+        const { fs, config, service } = fixture;
+        const log = (id: string) => providerThreadLogPath(config.providerEventLogPath, id);
+        const deleted = ["same:id", "a".repeat(150), "fresh", "!!!"];
+        fixture.setDeletedThreads(
+          deleted.map((id) => shell({ id: ThreadId.make(id), deletedAt: at(0) })),
+        );
+        fixture.setThreads([shell({ id: ThreadId.make("same/id"), archivedAt: at(0) })]);
+        expect(log(deleted[0]!)).toBe(log("same/id"));
+        yield* fs.makeDirectory(config.providerLogsDir, { recursive: true });
+        for (const id of [...deleted, "other-home"]) {
+          yield* fs.writeFileString(log(id), "log");
+          if (id !== "fresh") yield* fs.utimes(log(id), 1, 1);
+        }
+        const report = yield* service.runNow;
+        expect(report.entries.find((entry) => entry.kind === "logs")).toMatchObject({
+          files: 1,
+          bytes: 3,
+        });
+        expect(yield* fs.exists(log(deleted[1]!))).toBe(false);
+        for (const id of ["other-home", "fresh", "same/id", "!!!"]) {
+          expect(yield* fs.exists(log(id))).toBe(true);
+        }
+      }),
+    ),
+  );
+
+  it.live(
+    "streams deleted checkpoint refs past the output cap and removes more than one batch",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const f = yield* cleanupFixture();
+          f.disable();
+          const thread = shell({ deletedAt: at(0) });
+          f.setThreads([]);
+          f.setDeletedThreads([thread]);
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const prefix = `refs/t3/checkpoints/${Base64Url.encode(thread.id)}/turn/`;
+          const commits = Array.from(
+            { length: 4097 },
+            (_, index) => `create ${prefix}${index} HEAD\n`,
+          ).join("");
+          yield* git.execute({
+            operation: "cleanup-test",
+            cwd: f.repo,
+            args: ["update-ref", "--stdin"],
+            stdin: commits,
+          });
+          yield* f.service.runNow;
+          expect(
+            (yield* f.command(f.repo, ["for-each-ref", "--format=%(refname)", "refs/t3/"])).stdout,
+          ).toBe("");
+        }),
+      ),
+  );
+
+  it.live(
+    "rechecks ownership, queued work and inherited history before removing checkpoint refs",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const f = yield* cleanupFixture();
+          f.disable();
+          const thread = shell({ deletedAt: at(0) });
+          f.setThreads([]);
+          f.setDeletedThreads([thread]);
+          const scopeId = CheckpointScopeId.make("scope:deleted");
+          f.setScope(thread.id, scopeId);
+          const scoped = yield* checkpointRefForScopeOrdinal({
+            scopeId,
+            ordinalWithinScope: 1,
+          }).pipe(Effect.provide(NodeCrypto.layerDigest));
+          const legacy = `refs/t3/checkpoints/${Base64Url.encode(thread.id)}/turn/2`;
+          const unrelated = "refs/t3/checkpoints/another/turn/1";
+          const refs = () =>
+            f
+              .command(f.repo, ["for-each-ref", "--format=%(refname)", "refs/t3/"])
+              .pipe(Effect.map((result) => result.stdout.trim().split("\n").sort()));
+          const keep = [unrelated, scoped + "-other", legacy + "-start"];
+          const remove = [scoped, scoped + "-start", scoped + "-refused-start", legacy];
+          for (const ref of [...keep, ...remove])
+            yield* f.command(f.repo, ["update-ref", ref, "HEAD"]);
+          yield* f.command(f.repo, ["symbolic-ref", legacy, "refs/heads/main"]);
+          const all = [...keep, ...remove].sort();
+          f.setOutboxStatus("running");
+          yield* f.service.runNow;
+          expect(yield* refs()).toEqual(all);
+          f.setOutboxStatus(null);
+          f.setThreads([
+            shell({
+              id: ThreadId.make("archived"),
+              archivedAt: at(0),
+              forkedFrom: { type: "run", threadId: thread.id, runId: RunId.make("run:source") },
+            }),
+          ]);
+          yield* f.service.runNow;
+          expect(yield* refs()).toEqual(all);
+          f.setThreads([]);
+          let reimported = false;
+          f.onListRefs(() => {
+            reimported = true;
+            f.setThreads([shell()]);
+            f.setDeletedThreads([]);
+          });
+          yield* f.service.runNow;
+          expect(reimported).toBe(true);
+          expect(yield* refs()).toEqual(all);
+          f.onListRefs(undefined);
+          f.setThreads([]);
+          f.setDeletedThreads([thread]);
+          yield* f.service.runNow;
+          expect(yield* refs()).toEqual(keep.sort());
+          expect(
+            (yield* f.command(f.repo, ["rev-parse", "--verify", "refs/heads/main"])).exitCode,
+          ).toBe(0);
+        }),
+      ),
+  );
+
   it.live("aggregates expired artifacts and rotated logs while retaining current logs", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -3364,7 +3526,7 @@ describe("storage cleanup reports and local file policies", () => {
           {
             kind: "logs",
             outcome: "removed",
-            reason: "Removed 2 rotated logs",
+            reason: "Removed 2 expired logs",
             bytes: 6,
             files: 2,
           },
@@ -3378,7 +3540,7 @@ describe("storage cleanup reports and local file policies", () => {
     ),
   );
   it.live.each([
-    { linked: "home", outcome: "removed", reason: "Removed 1 rotated logs" },
+    { linked: "home", outcome: "removed", reason: "Removed 1 expired logs" },
     { linked: "logs folder", outcome: "kept", reason: "No expired files" },
   ] as const)(
     "rotated logs behind a symlinked $linked are $outcome",
