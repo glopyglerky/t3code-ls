@@ -369,6 +369,9 @@ try {
     "Physical stats use the native engine; online compact is rejected; snapshot backups use create-new and do not overwrite existing files; exclusive maintenance rejects live readers/writers",
   );
 
+  Assert.deepEqual(NativeStorage.compactionBudget(100n, true), { source: 220n, backup: 0n });
+  Assert.deepEqual(NativeStorage.compactionBudget(100n, false), { source: 120n, backup: 100n });
+  Assert.deepEqual(NativeStorage.compactionBudget(1n, false), { source: 2n, backup: 1n });
   const result = await run(
     Effect.gen(function* () {
       const maintenance = yield* NativeMaintenance.make(executable);
@@ -412,7 +415,9 @@ try {
     name.startsWith(`${Path.basename(fixture.databasePath)}.precompact-`),
   );
   Assert.equal(backups.length, 1);
-  for (const backup of [manualBackup, Path.join(fixture.root, backups[0])]) {
+  const automatic = Path.join(fixture.root, backups[0]);
+  Assert.equal(result.compacted.backupPath, automatic);
+  const restore = async (backup) => {
     const target = { ...fixture, databasePath: backup };
     await withNative(executable, target, (client) =>
       Effect.gen(function* () {
@@ -428,6 +433,37 @@ try {
         );
       }),
     );
+  };
+  await restore(manualBackup);
+  await restore(automatic);
+  if (process.platform !== "win32") {
+    const parent = await FS.realpath(process.env.T3_CODE_LS_TEST_BACKUP_ROOT ?? fixture.root);
+    const folder = await FS.mkdtemp(Path.join(parent, "omdb-test-backups-"));
+    try {
+      const separate = (await FS.stat(folder)).dev !== (await FS.stat(fixture.root)).dev;
+      if (process.env.T3_CODE_LS_TEST_BACKUP_ROOT) Assert.ok(separate);
+      const link = Path.join(fixture.root, "redirected-backup");
+      await FS.symlink(folder, link);
+      const compact = (directory) => Effect.gen(function* () {
+        const maintenance = yield* NativeMaintenance.make(executable);
+        return yield* maintenance.compact(fixture.databasePath, undefined, directory);
+      });
+      await run(failed(compact(link), "DatabaseCompactError"));
+      await run(failed(compact("relative-directory"), "DatabaseCompactError"));
+      await FS.chmod(folder, 0o755);
+      await run(failed(compact(folder), "DatabaseCompactError"));
+      Assert.deepEqual(await FS.readdir(folder), []);
+      await FS.chmod(folder, 0o700);
+      const moved = await run(compact(folder));
+      Assert.equal(Path.dirname(moved.backupPath), folder);
+      Assert.deepEqual(await FS.readdir(folder), [Path.basename(moved.backupPath)]);
+      await restore(moved.backupPath);
+      checks.push(separate
+        ? "Verified and reopened a pre-compaction backup on a distinct device"
+        : "Verified and reopened an explicitly placed same-device pre-compaction backup");
+    } finally {
+      await FS.rm(folder, { recursive: true, force: true });
+    }
   }
   const concurrentBackup = Path.join(fixture.root, "backup-during-write.omdb");
   const existingKey = [{ type: "text", value: "row:160" }];

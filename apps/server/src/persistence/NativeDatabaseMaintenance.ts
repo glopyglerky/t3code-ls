@@ -10,7 +10,7 @@ import * as NativeProjectionMaintenance from "../orchestration-v2/NativeProjecti
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as Maintenance from "./DatabaseMaintenance.ts";
 import * as RedbClient from "./RedbClient.ts";
-import { StorageStatistics, nativeSpaceShortfall } from "./NativeDatabaseStorageBackend.ts";
+import { StorageStatistics, planNativeBackup } from "./NativeDatabaseStorageBackend.ts";
 
 const Backup = Schema.Struct({
   rows: Schema.Number,
@@ -68,7 +68,11 @@ export const make = Effect.fn("NativeDatabaseMaintenance.make")(function* (execu
       ),
   );
   const compact = Effect.fn("NativeDatabaseMaintenance.compact")(
-    function* (databasePath: string) {
+    function* (
+      databasePath: string,
+      onStep?: (step: Maintenance.DatabaseCompactStep) => Effect.Effect<void>,
+      nativeBackupDirectory?: string,
+    ) {
       yield* locate(databasePath);
       const database = yield* NativeDatabase.make({
         executable,
@@ -80,19 +84,15 @@ export const make = Effect.fn("NativeDatabaseMaintenance.make")(function* (execu
         { operation: "storage_statistics" },
         StorageStatistics,
       );
-      const shortfall = yield* nativeSpaceShortfall(databasePath);
-      if (shortfall !== null)
-        return yield* new Maintenance.DatabaseCompactError({
-          path: databasePath,
-          cause: new Error("insufficient backup and compaction space"),
-        });
+      const plan = yield* planNativeBackup(databasePath, nativeBackupDirectory);
       const id = yield* random.uuidV4();
       const destination = path.join(
-        path.dirname(databasePath),
+        plan.directory,
         `${path.basename(databasePath)}.precompact-${id}.omdb`,
       );
       // The verified create-new backup precedes index preparation and history deletion.
-      yield* database.request({ operation: "storage_backup", destination }, Backup);
+      const backup = yield* database.request({ operation: "storage_backup", destination }, Backup);
+      yield* plan.verify(destination, backup.bytes);
       const client = yield* RedbClient.make.pipe(
         Effect.provideService(NativeDatabase.NativeDatabase, database),
       );
@@ -100,9 +100,12 @@ export const make = Effect.fn("NativeDatabaseMaintenance.make")(function* (execu
         Effect.provide(NativeProjectionMaintenance.layer),
         Effect.provideService(RedbClient.RedbClient, client),
       );
+      if (onStep) yield* onStep("prune-events");
       const pruned = yield* maintenance.pruneEventStore();
+      if (onStep) yield* onStep("vacuum");
       const compacted = yield* database.request({ operation: "storage_compact" }, Compaction);
       return {
+        backupPath: destination,
         beforeBytes: before.database_bytes,
         afterBytes: compacted.after_bytes,
         ...(before.filesystem_bytes === undefined ? {} : { beforeFilesystemBytes: before.filesystem_bytes }),

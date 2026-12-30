@@ -4,6 +4,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
 import * as BootService from "../cloud/bootService.ts";
@@ -66,6 +67,15 @@ const lockServerHome = Effect.fn("runDoctor.lockServerHome")(function* (paths: {
   );
 });
 
+class DoctorBackupError extends Schema.TaggedError<DoctorBackupError>()(
+  "DoctorBackupError",
+  {},
+) {
+  override get message() {
+    return "--omdb-backup-directory requires the OMDB engine";
+  }
+}
+
 export const runDoctor = Effect.fn("runDoctor")(function* (
   paths: { readonly dbPath: string; readonly serverRuntimeStatePath: string },
   options: {
@@ -73,9 +83,13 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     readonly dryRun: boolean;
     readonly interactive?: boolean;
     readonly engine?: "sqlite" | "omdb";
+    readonly omdbBackupDirectory?: string;
   },
 ) {
   const databasePath = paths.dbPath;
+  if (options.omdbBackupDirectory !== undefined && options.engine !== "omdb") {
+    return yield* new DoctorBackupError({});
+  }
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
   const status = yield* maintenance.inspect(databasePath);
   const native = options.engine === "omdb";
@@ -168,7 +182,12 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     // Report the repair before restarting, which can fail independently.
     yield* service.withStopped(
       lockServerHome(paths).pipe(
-        Effect.andThen(maintenance.compact(databasePath, reportStep)),
+        Effect.andThen(maintenance.compact(databasePath, reportStep, options.omdbBackupDirectory)),
+        Effect.tap((result) =>
+          result.backupPath === undefined
+            ? Effect.void
+            : Console.log(`Verified recovery copy at ${result.backupPath}`),
+        ),
         Effect.tap((result) =>
           Clock.monotonicTimeNanos.pipe(
             Effect.flatMap((now) =>
@@ -195,6 +214,10 @@ export const doctorCommand = Command.make("doctor", {
     Flag.withDescription("Apply the recommended repairs without prompting."),
     Flag.withDefault(false),
   ),
+  omdbBackupDirectory: Flag.String("omdb-backup-directory").pipe(
+    Flag.withDescription("Keep the verified OMDB recovery copy in this private absolute directory on a trusted encrypted volume (Unix)."),
+    Flag.optional,
+  ),
   dryRun: Flag.Boolean("dry-run").pipe(
     Flag.withDescription("Show the repairs without changing anything, even with --fix."),
     Flag.withDefault(false),
@@ -211,6 +234,9 @@ export const doctorCommand = Command.make("doctor", {
         fix: flags.fix,
         dryRun: flags.dryRun,
         engine: SelectedPersistence.selection.kind,
+        ...(Option.isSome(flags.omdbBackupDirectory)
+          ? { omdbBackupDirectory: flags.omdbBackupDirectory.value }
+          : {}),
       }).pipe(
         Effect.provide(Layer.merge(SelectedPersistence.maintenance, CliService.layer(config))),
       );

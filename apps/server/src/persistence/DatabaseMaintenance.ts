@@ -101,10 +101,12 @@ export class DatabaseMaintenance extends Context.Service<
     readonly compact: (
       databasePath: string,
       onStep?: (step: DatabaseCompactStep) => Effect.Effect<void>,
+      nativeBackupDirectory?: string,
     ) => Effect.Effect<
       {
         readonly beforeBytes: number;
         readonly afterBytes: number;
+        readonly backupPath?: string;
         readonly beforeFilesystemBytes?: number;
         readonly afterFilesystemBytes?: number;
         readonly deletedEventCount: number;
