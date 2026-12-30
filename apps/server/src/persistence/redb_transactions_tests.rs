@@ -1405,3 +1405,76 @@ fn forward_catalog_marker_is_strict_and_keeps_the_serving_fence() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn engine_migration_only_publishes_a_verified_copy_of_the_exact_previous_generation() {
+    let fixture = TestFixture::start().await;
+    let source = fixture.path();
+    let target = source.with_extension("upgraded");
+    let store = fixture.initialize().await;
+    let app = initialized(&store).await;
+    let bytes = store.db.read(&schema_key()).await.unwrap().unwrap();
+    let catalog = decode_catalog(&bytes).unwrap();
+    let key = generation_identity_key(&catalog);
+    let current = app.generation_identity().await.unwrap().unwrap();
+    let old = ApplicationGenerationIdentity {
+        engine_version: "4.5.0".into(),
+        engine_revision: PREVIOUS_OMDB_REVISION.into(),
+        ..current.clone()
+    };
+    let mut writer = store.db.begin().await.unwrap();
+    writer
+        .put(key.clone(), bounded_encode(&old).unwrap())
+        .await
+        .unwrap();
+    writer
+        .put(store_key("migration-sentinel"), vec![17; 8192])
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    assert!(matches!(app.schema().await, Err(Error::IncompatibleStore)));
+    assert!(matches!(
+        migrate_omdb_450(source, target.clone()).await,
+        Err(Error::WriterBusy)
+    ));
+    assert!(!target.exists());
+    drop(app);
+    store.shutdown().await.unwrap();
+    let original = std::fs::read(source).unwrap();
+    let receipt = migrate_omdb_450(source, target.clone()).await.unwrap();
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    let staged = std::fs::read(&target).unwrap();
+    assert!(migrate_omdb_450(source, target.clone()).await.is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), staged);
+    let third = source.with_extension("unexpected");
+    assert!(matches!(
+        migrate_omdb_450(&target, third.clone()).await,
+        Err(Error::IncompatibleStore)
+    ));
+    assert!(!third.exists());
+    let upgraded = Store::open_local(&target).await.unwrap();
+    let digest = upgraded.db.storage_fingerprint().await.unwrap();
+    assert_eq!(
+        (digest.rows, digest.checksum),
+        (receipt.rows, receipt.checksum)
+    );
+    assert_eq!(
+        upgraded
+            .db
+            .read(&store_key("migration-sentinel"))
+            .await
+            .unwrap(),
+        Some(vec![17; 8192])
+    );
+    let transactions = ApplicationTransactions::new(upgraded);
+    assert_eq!(
+        transactions.generation_identity().await.unwrap(),
+        Some(current)
+    );
+    assert_eq!(transactions.schema().await.unwrap(), Some(schema()));
+    let rollback = fixture.connect().await;
+    assert_eq!(
+        rollback.db.read(&key).await.unwrap(),
+        Some(bounded_encode(&old).unwrap())
+    );
+}

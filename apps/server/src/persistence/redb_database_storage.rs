@@ -49,7 +49,13 @@ pub struct StorageStatistics {
     /// File blocks charged by the filesystem. Shared extents can still be counted twice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystem_bytes: Option<u64>,
-    /// Guaranteed removable file bytes. Zero until the engine exposes a shrink prediction.
+    /// Snapshot estimate only. Neither guaranteed nor a physical block count.
+    pub estimated_trim_bytes: u64,
+    pub header_bytes: u64,
+    pub internal_fragmented_bytes: u64,
+    pub pinned_bytes: u64,
+    pub pinned_sample_truncated: bool,
+    /// Guaranteed removable file bytes. Estimates do not count toward this.
     pub reclaimable_bytes: u64,
     /// Conservative reusable free-page capacity, not a promise of filesystem shrink.
     pub reusable_bytes: u64,

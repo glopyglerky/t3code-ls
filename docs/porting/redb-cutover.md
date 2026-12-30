@@ -1,11 +1,26 @@
 # omdb production cutover
 
 The native storage crate now resolves the user's `omdb` fork at the immutable
-revision recorded in `database.lock.json` and `Cargo.lock`. `omdb` currently
-keeps the `redb` Cargo package name and version 4.5.0, so existing Rust API and
-on-disk compatibility contracts are unchanged. CI checks the exact Git source,
-including the lockfile, to prevent a silent fallback to crates.io's `redb`.
-Pinning the engine is independent of making it authoritative for the T3 server.
+revision recorded in `database.lock.json` and `Cargo.lock`.
+The 5.0.1 candidate keeps the `redb` Cargo package name. CI checks the exact
+fork identity. A helper cannot serve a generation sealed by another revision.
+
+### Offline upgrade from the previous 4.5.0 pin
+
+Stop the application and its helpers. Use the 5.0.1 helper with
+`migrate-omdb-450 SOURCE NEW_PATH` and two absolute paths. Choose a new private
+destination on an approved device. Keep the original file and old helper for
+rollback. The operation takes the exclusive offline read lock and checks the
+old revision, schema, catalog digest, layout and service fences. It streams
+the byte table into a new file, replacing only the engine identity. It verifies
+the row count and digest after reopening the file, then publishes without
+overwriting an existing destination. Missing identities, open peers, pending
+recovery and other revisions require their original owner.
+
+The command leaves selection unchanged. Verify the receipt, application reads
+and restart before a separate owner cutover. Reopening the old generation is
+safe before new writes. Once the new generation takes writes, reconcile them
+before rollback. Never select the old file automatically on a failed open.
 
 The production server and CLI now select omdb on the existing qualified native
 host route: Linux GNU x86_64 with GLIBC 2.39 or newer and a verified helper bundle,

@@ -23,6 +23,11 @@ export const StorageStatistics = Schema.Struct({
   reclaimable_bytes: Schema.Number,
   reusable_bytes: Schema.Number,
   fragmented_bytes: Schema.Number,
+  internal_fragmented_bytes: Schema.Number,
+  pinned_bytes: Schema.Number,
+  pinned_sample_truncated: Schema.Boolean,
+  estimated_trim_bytes: Schema.Number,
+  header_bytes: Schema.Number,
   allocated_bytes: Schema.Number,
 });
 export const nativeSpaceShortfall = (databasePath: string) =>
@@ -79,6 +84,11 @@ export const make = Effect.gen(function* () {
         reclaimableBytes: stats.reclaimable_bytes,
         reusableBytes: stats.reusable_bytes,
         fragmentedBytes: stats.fragmented_bytes,
+        internalFragmentedBytes: stats.internal_fragmented_bytes,
+        pinnedBytes: stats.pinned_bytes,
+        pinnedSampleTruncated: stats.pinned_sample_truncated,
+        estimatedTrimBytes: stats.estimated_trim_bytes,
+        headerBytes: stats.header_bytes,
         allocatedBytes: stats.allocated_bytes,
         incrementalVacuum: false,
         autoVacuum: 0,

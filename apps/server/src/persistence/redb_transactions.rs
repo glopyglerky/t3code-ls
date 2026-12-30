@@ -22,7 +22,7 @@ const MAX_PAGE_ROWS: u32 = 4096;
 const MAX_IDLE: Duration = Duration::from_secs(300);
 const MAX_SAVEPOINTS: usize = 64;
 const DEFAULT_LOCK_TIMEOUT_MS: u64 = 5000;
-pub(crate) const OMDB_REVISION: &str = "b2ff031398b1f0a793a352db7a699575b5d4d3d4";
+pub(crate) const OMDB_REVISION: &str = "c748fb1f74f59235cd4dcb633463cb1ba2b603db";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -171,7 +171,7 @@ fn generation_identity(
     ApplicationGenerationIdentity {
         generation: catalog.generation.clone(),
         engine: "omdb".into(),
-        engine_version: "4.5.0".into(),
+        engine_version: "5.0.1".into(),
         engine_revision: OMDB_REVISION.into(),
         layout: match catalog.event_layout {
             None => "t3-application-keyspace-v1",
@@ -186,6 +186,40 @@ fn generation_identity(
             .map(|byte| format!("{byte:02x}"))
             .collect(),
     }
+}
+
+const PREVIOUS_OMDB_REVISION: &str = "b2ff031398b1f0a793a352db7a699575b5d4d3d4";
+
+/// Stage a new generation without ever opening the source for engine writes.
+/// The application uses one byte-slice table. No encoding of typed Option
+/// columns crosses the engine boundary. Selection is a separate owner action.
+pub async fn migrate_omdb_450(
+    source: &std::path::Path,
+    destination: std::path::PathBuf,
+) -> Result<crate::application_storage::StorageBackup> {
+    let db = crate::backend::Backend::open_offline_snapshot(source).await?;
+    let mut txn = db.begin_read_only().await?;
+    let bytes = txn
+        .get(&schema_key())
+        .await?
+        .ok_or(Error::IncompatibleStore)?;
+    let catalog = decode_catalog(&bytes)?;
+    catalog.ensure_serving()?;
+    let current = generation_identity(&catalog, &bytes);
+    let previous = ApplicationGenerationIdentity {
+        engine_version: "4.5.0".into(),
+        engine_revision: PREVIOUS_OMDB_REVISION.into(),
+        ..current.clone()
+    };
+    verify_generation_identity(&mut txn, &catalog, &previous)
+        .await?
+        .ok_or(Error::IncompatibleStore)?;
+    txn.rollback().await?;
+    let key = generation_identity_key(&catalog);
+    let (receipt, _) = db
+        .copy_snapshot(destination, Some((key, bounded_encode(&current)?)))
+        .await?;
+    Ok(receipt)
 }
 
 fn generation_identity_key(catalog: &ApplicationCatalog) -> Vec<u8> {

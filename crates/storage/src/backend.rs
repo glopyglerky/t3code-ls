@@ -216,34 +216,33 @@ impl NonblockingOpen {
 }
 
 impl StorageBackend for NonblockingOpen {
-    fn len(&self) -> io::Result<u64> {
+    fn len(&self) -> std::result::Result<u64, BackendError> {
         let length = self.file.len()?;
         // create_with_backend is redb's only writable custom-backend entry point.
         // Refuse empty files under its own open lock so this remains an open,
         // never implicit initialization of a missing or empty store.
         if self.locks.opening.load(Ordering::Acquire) && length == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "database file is empty",
-            ));
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidData, "database file is empty").into(),
+            );
         }
         Ok(length)
     }
-    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> std::result::Result<(), BackendError> {
         self.file.read(offset, out)
     }
-    fn set_len(&self, length: u64) -> io::Result<()> {
+    fn set_len(&self, length: u64) -> std::result::Result<(), BackendError> {
         self.locks.mutated.store(true, Ordering::Release);
         self.file.set_len(length)
     }
-    fn sync_data(&self) -> io::Result<()> {
+    fn sync_data(&self) -> std::result::Result<(), BackendError> {
         self.file.sync_data()
     }
-    fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+    fn write(&self, offset: u64, data: &[u8]) -> std::result::Result<(), BackendError> {
         self.locks.mutated.store(true, Ordering::Release);
         self.file.write(offset, data)
     }
-    fn close(&self) -> io::Result<()> {
+    fn close(&self) -> std::result::Result<(), BackendError> {
         self.file.close()
     }
     fn try_lock_range(
@@ -294,27 +293,27 @@ impl StorageBackend for NonblockingOpen {
 struct ExclusiveSnapshot(redb::backends::FileBackend);
 
 impl StorageBackend for ExclusiveSnapshot {
-    fn len(&self) -> io::Result<u64> {
+    fn len(&self) -> std::result::Result<u64, BackendError> {
         self.0.len()
     }
 
-    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> std::result::Result<(), BackendError> {
         self.0.read(offset, out)
     }
 
-    fn set_len(&self, _: u64) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    fn set_len(&self, _: u64) -> std::result::Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
     }
 
-    fn write(&self, _: u64, _: &[u8]) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    fn write(&self, _: u64, _: &[u8]) -> std::result::Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
     }
 
-    fn sync_data(&self) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    fn sync_data(&self) -> std::result::Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
     }
 
-    fn close(&self) -> io::Result<()> {
+    fn close(&self) -> std::result::Result<(), BackendError> {
         self.0.close()
     }
 
@@ -339,25 +338,25 @@ struct InheritedTrialReader(File);
 
 #[cfg(target_os = "linux")]
 impl StorageBackend for InheritedTrialReader {
-    fn len(&self) -> io::Result<u64> {
+    fn len(&self) -> std::result::Result<u64, BackendError> {
         Ok(self.0.metadata()?.len())
     }
 
-    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> std::result::Result<(), BackendError> {
         use std::os::unix::fs::FileExt;
-        self.0.read_exact_at(out, offset)
+        self.0.read_exact_at(out, offset).map_err(Into::into)
     }
 
-    fn set_len(&self, _: u64) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    fn set_len(&self, _: u64) -> std::result::Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
     }
 
-    fn write(&self, _: u64, _: &[u8]) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    fn write(&self, _: u64, _: &[u8]) -> std::result::Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
     }
 
-    fn sync_data(&self) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    fn sync_data(&self) -> std::result::Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
     }
 
     fn try_lock_shared_range(
@@ -438,31 +437,31 @@ enum TrialOpen {
 
 #[cfg(target_os = "linux")]
 impl StorageBackend for LeasedTrialBackend {
-    fn len(&self) -> io::Result<u64> {
+    fn len(&self) -> std::result::Result<u64, BackendError> {
         self.file.len()
     }
 
-    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> std::result::Result<(), BackendError> {
         self.file.read(offset, out)
     }
 
-    fn set_len(&self, len: u64) -> io::Result<()> {
+    fn set_len(&self, len: u64) -> std::result::Result<(), BackendError> {
         if !self.writable {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
         self.file.set_len(len)
     }
 
-    fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+    fn write(&self, offset: u64, data: &[u8]) -> std::result::Result<(), BackendError> {
         if !self.writable {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
         self.file.write(offset, data)
     }
 
-    fn sync_data(&self) -> io::Result<()> {
+    fn sync_data(&self) -> std::result::Result<(), BackendError> {
         if !self.writable {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
         self.file.sync_data()
     }
@@ -574,7 +573,7 @@ impl Backend {
             let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
             // FileBackend::new only adopts the File at the pinned revision;
             // no lock methods or close are forwarded to it by the adapter.
-            let file = Arc::new(redb::backends::FileBackend::new(file).map_err(storage_error)?);
+            let file = Arc::new(redb::backends::FileBackend::new(file));
             let writer = Arc::new(open_leased_trial_writer(file)?);
             let handles = Arc::new(DatabaseHandles {
                 path,
@@ -623,7 +622,7 @@ impl ExclusiveTrialFile {
             Err(error) => return Err(storage_error(error)),
         }
         let inherited = file.try_clone().map_err(storage_error)?;
-        let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+        let file = redb::backends::FileBackend::new(file);
         if !file
             .try_lock_range(Bound::Unbounded, Bound::Unbounded)
             .map_err(storage_error)?
@@ -722,8 +721,7 @@ impl ExclusiveTrialFile {
                     if bytes == 0 || bytes > lease.max_bytes {
                         return Err(Error::IncompatibleStore);
                     }
-                    let scratch =
-                        redb::backends::FileBackend::new(scratch).map_err(storage_error)?;
+                    let scratch = redb::backends::FileBackend::new(scratch);
                     let database = options
                         .create_with_backend(scratch)
                         .map_err(storage_error)?;
@@ -799,7 +797,7 @@ fn checked_open(path: &Path, identity: &same_file::Handle) -> Result<Database> {
     if file_identity(&file)? != *identity {
         return Err(Error::IncompatibleStore);
     }
-    let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+    let file = redb::backends::FileBackend::new(file);
     let locks = Arc::new(OpenLocks {
         opening: AtomicBool::new(true),
         writer_acquired: AtomicBool::new(false),
@@ -840,7 +838,7 @@ impl Backend {
                 options.mode(0o600);
                 let file = open_regular_file(&path, &mut options)?;
                 identity = file_identity(&file)?;
-                let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+                let file = redb::backends::FileBackend::new(file);
                 builder().create_with_backend(file).map_err(storage_error)?
             } else {
                 identity = path_identity(&path)?;
@@ -856,8 +854,7 @@ impl Backend {
                             if file_identity(&file)? != identity {
                                 return Err(Error::IncompatibleStore);
                             }
-                            let file =
-                                redb::backends::FileBackend::new(file).map_err(storage_error)?;
+                            let file = redb::backends::FileBackend::new(file);
                             let reader = match builder().open_read_only_with_backend(file) {
                                 Ok(reader) => reader,
                                 // A peer can own the writer while recovering a crashed
@@ -1004,7 +1001,7 @@ impl Backend {
         let handles = tokio::task::spawn_blocking(move || {
             let file = open_regular_file(&path, OpenOptions::new().read(true).write(exclusive))?;
             let identity = file_identity(&file)?;
-            let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+            let file = redb::backends::FileBackend::new(file);
             let reader = if exclusive {
                 if !file
                     .try_lock_range(Bound::Unbounded, Bound::Unbounded)
@@ -1083,7 +1080,7 @@ impl Backend {
             }
             let identity = file_identity(&file)?;
             check(&file, &identity)?;
-            let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+            let file = redb::backends::FileBackend::new(file);
             let mut options = builder();
             options.set_concurrency_mode(ConcurrencyMode::ExclusiveWriter);
             let database = options
@@ -1135,39 +1132,30 @@ impl Backend {
         let handles = self.handles.clone();
         tokio::task::spawn_blocking(move || {
             let writer = handles.try_writer()?;
-            let transaction = writer.try_begin_write().map_err(|error| match error {
+            let mut transaction = writer.try_begin_write().map_err(|error| match error {
                 redb::TransactionError::WouldBlock => Error::WriterBusy,
                 other => storage_error(other),
             })?;
             let stats = transaction.stats().map_err(storage_error)?;
             let file = std::fs::metadata(&handles.path).map_err(storage_error)?;
             let database_bytes = file.len();
-            let allocated_bytes = stats
-                .allocated_pages()
-                .checked_mul(stats.page_size() as u64)
-                .ok_or(Error::IncompatibleStore)?;
-            let accounted_bytes = stats
-                .stored_bytes()
-                .checked_add(stats.metadata_bytes())
-                .ok_or(Error::IncompatibleStore)?;
-            // The engine includes both free pages and within-page slack in fragmentation.
-            // Subtract all unaccounted allocated capacity, a conservative upper bound on
-            // within-page slack. This is reusable capacity, not removable file bytes:
-            // the allocator may retain empty regions even after offline compaction.
-            let reusable_bytes = stats
-                .fragmented_bytes()
-                .saturating_sub(allocated_bytes.saturating_sub(accounted_bytes))
-                .min(database_bytes);
+            let allocation = transaction.allocation_stats().map_err(storage_error)?;
+            // At most 256 pending allocations. A partial sample is always labelled.
+            let pins = transaction.pinned_space(256).map_err(storage_error)?;
             let result = crate::application_storage::StorageStatistics {
                 database_bytes,
                 stored_bytes: stats.stored_bytes(),
                 metadata_bytes: stats.metadata_bytes(),
                 filesystem_bytes: filesystem_bytes(&file),
-                // Pinned omdb has no guaranteed physical-shrink prediction API.
                 reclaimable_bytes: 0,
-                reusable_bytes,
+                estimated_trim_bytes: allocation.estimated_trim_bytes,
+                reusable_bytes: allocation.reusable_bytes,
                 fragmented_bytes: stats.fragmented_bytes(),
-                allocated_bytes,
+                internal_fragmented_bytes: stats.internal_fragmented_bytes(),
+                allocated_bytes: allocation.allocated_bytes,
+                header_bytes: allocation.header_bytes,
+                pinned_bytes: pins.bytes,
+                pinned_sample_truncated: pins.truncated,
             };
             handles.verify_identity()?;
             transaction.abort().map_err(storage_error)?;
@@ -1182,6 +1170,19 @@ impl Backend {
         &self,
         destination: PathBuf,
     ) -> Result<(StorageBackup, same_file::Handle)> {
+        self.copy_snapshot(destination, None).await
+    }
+
+    /// Only the offline migration may transform a row. The source transaction
+    /// stays open throughout streaming and independent destination verification.
+    pub(crate) async fn copy_snapshot(
+        &self,
+        destination: PathBuf,
+        replacement: Option<Pair>,
+    ) -> Result<(StorageBackup, same_file::Handle)> {
+        if replacement.is_some() && !(self.handles.exclusive && self.handles.read_only) {
+            return Err(Error::IncompatibleStore);
+        }
         if !destination.is_absolute() {
             return Err(Error::Invalid("backup path must be absolute".into()));
         }
@@ -1204,7 +1205,7 @@ impl Backend {
                 .map_err(storage_error)?;
             let backup_identity = file_identity(staged.as_file())?;
             let file = staged.reopen().map_err(storage_error)?;
-            let file = redb::backends::FileBackend::new(file).map_err(storage_error)?;
+            let file = redb::backends::FileBackend::new(file);
             let mut builder = redb::Database::builder();
             builder
                 .set_cache_size(32 * 1024 * 1024)
@@ -1216,10 +1217,22 @@ impl Backend {
                 .map_err(storage_error)?;
             let (rows, checksum) = {
                 let mut output = write.open_table(TABLE).map_err(storage_error)?;
-                snapshot_digest(&source, &[], |key, value| {
+                let mut found = false;
+                let digest = snapshot_digest(&source, replacement.as_slice(), |key, original| {
+                    let value = match &replacement {
+                        Some((target, bytes)) if key == target.as_slice() => {
+                            found = true;
+                            bytes.as_slice()
+                        }
+                        _ => original,
+                    };
                     output.insert(key, value).map_err(storage_error)?;
                     Ok(())
-                })?
+                })?;
+                if replacement.is_some() && !found {
+                    return Err(Error::IncompatibleStore);
+                }
+                digest
             };
             write.commit().map_err(storage_error)?;
             backup.close().map_err(storage_error)?;
@@ -1228,9 +1241,7 @@ impl Backend {
                 return Err(Error::IncompatibleStore);
             }
             let backup = builder
-                .open_read_only_with_backend(
-                    redb::backends::FileBackend::new(verified_file).map_err(storage_error)?,
-                )
+                .open_read_only_with_backend(redb::backends::FileBackend::new(verified_file))
                 .map_err(storage_error)?;
             let verify = backup.begin_read().map_err(storage_error)?;
             validate_tables(&verify)?;
@@ -1354,7 +1365,9 @@ impl Backend {
             let database = Arc::get_mut(writer.as_mut().ok_or(Error::IncompatibleStore)?)
                 .ok_or(Error::WriterBusy)?;
             let before = std::fs::metadata(&handles.path).map_err(storage_error)?;
-            database.compact().map_err(storage_error)?;
+            database
+                .compact(redb::CompactionMode::Balanced)
+                .map_err(storage_error)?;
             handles.verify_identity()?;
             let after = std::fs::metadata(&handles.path).map_err(storage_error)?;
             Ok(crate::application_storage::StorageCompaction {
@@ -2731,8 +2744,7 @@ mod tests {
                 .write(true)
                 .open(&path)
                 .unwrap(),
-        )
-        .unwrap();
+        );
         assert!(
             !peer
                 .try_lock_range(Bound::Unbounded, Bound::Unbounded)
@@ -2763,7 +2775,7 @@ mod tests {
                 .unwrap()
         };
         let backend = NonblockingOpen {
-            file: redb::backends::FileBackend::new(open_file()).unwrap(),
+            file: redb::backends::FileBackend::new(open_file()),
             locks: Arc::new(OpenLocks {
                 opening: AtomicBool::new(true),
                 writer_acquired: AtomicBool::new(false),
@@ -2771,7 +2783,7 @@ mod tests {
                 mutated: AtomicBool::new(false),
             }),
         };
-        let peer = redb::backends::FileBackend::new(open_file()).unwrap();
+        let peer = redb::backends::FileBackend::new(open_file());
         let writer = (Bound::Included(2048), Bound::Included(2048));
         let header = (Bound::Included(4096), Bound::Included(4096));
         backend.lock_range(writer.0, writer.1).unwrap();
@@ -3116,21 +3128,21 @@ mod tests {
     }
 
     impl StorageBackend for FailingSync {
-        fn len(&self) -> io::Result<u64> {
+        fn len(&self) -> std::result::Result<u64, BackendError> {
             self.inner.len()
         }
-        fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        fn read(&self, offset: u64, out: &mut [u8]) -> std::result::Result<(), BackendError> {
             StorageBackend::read(&self.inner, offset, out)
         }
-        fn set_len(&self, len: u64) -> io::Result<()> {
+        fn set_len(&self, len: u64) -> std::result::Result<(), BackendError> {
             self.inner.set_len(len)
         }
-        fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+        fn write(&self, offset: u64, data: &[u8]) -> std::result::Result<(), BackendError> {
             StorageBackend::write(&self.inner, offset, data)
         }
-        fn sync_data(&self) -> io::Result<()> {
+        fn sync_data(&self) -> std::result::Result<(), BackendError> {
             if self.fail.load(Ordering::SeqCst) {
-                Err(io::Error::other("injected durable flush failure"))
+                Err(io::Error::other("injected durable flush failure").into())
             } else {
                 self.inner.sync_data()
             }

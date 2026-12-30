@@ -14,6 +14,11 @@ export interface StorageAccounting {
   readonly metadataBytes?: number;
   readonly filesystemBytes?: number;
   readonly fragmentedBytes?: number;
+  readonly internalFragmentedBytes?: number;
+  readonly pinnedBytes?: number;
+  readonly pinnedSampleTruncated?: boolean;
+  readonly estimatedTrimBytes?: number;
+  readonly headerBytes?: number;
   readonly allocatedBytes?: number;
   readonly incrementalVacuum: boolean;
   readonly autoVacuum: number;

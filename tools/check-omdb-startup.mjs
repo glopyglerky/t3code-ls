@@ -29,8 +29,8 @@ const checks = [];
 const fixture = await createFixture();
 const generationIdentity = {
   engine: "omdb",
-  engine_version: "4.5.0",
-  engine_revision: "b2ff031398b1f0a793a352db7a699575b5d4d3d4",
+  engine_version: "5.0.1",
+  engine_revision: "c748fb1f74f59235cd4dcb633463cb1ba2b603db",
   layout: "t3-application-keyspace-v1",
   schema_version: 1,
 };
