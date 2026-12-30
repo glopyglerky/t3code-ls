@@ -794,10 +794,13 @@ impl ApplicationTransactions {
                 MaintenanceWrite::ExpireToolOutputs {} => {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|_| Error::IncompatibleStore)?.as_millis();
+                        .map_err(|_| Error::IncompatibleStore)?
+                        .as_millis();
                     return crate::application_projections::retention::page(
-                        &mut session, i64::try_from(now).map_err(|_| Error::IncompatibleStore)?
-                    ).await;
+                        &mut session,
+                        i64::try_from(now).map_err(|_| Error::IncompatibleStore)?,
+                    )
+                    .await;
                 }
                 MaintenanceWrite::Metadata {
                     name,

@@ -443,42 +443,79 @@ async fn queued_and_explicit_run_reads_do_not_enumerate_completed_history() {
             .collect::<Vec<_>>()
     };
     let queued = app
-        .projection_records("write", query(ProjectionRecordFilter {
-            run_statuses: Some(vec!["queued".into(), "queued".into()]),
-            ..Default::default()
-        }))
+        .projection_records(
+            "write",
+            query(ProjectionRecordFilter {
+                run_statuses: Some(vec!["queued".into(), "queued".into()]),
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
     assert_eq!(ids(&queued), ["queued:earlier", "queued:later"]);
     let selected = app
-        .projection_records("write", query(ProjectionRecordFilter {
-            run_ids: Some(vec![
-                "queued:later".into(), "queued:other".into(), "completed:1023".into(),
-                "queued:earlier".into(), "queued:later".into(), "missing".into(),
-            ]),
-            ..Default::default()
-        }))
+        .projection_records(
+            "write",
+            query(ProjectionRecordFilter {
+                run_ids: Some(vec![
+                    "queued:later".into(),
+                    "queued:other".into(),
+                    "completed:1023".into(),
+                    "queued:earlier".into(),
+                    "queued:later".into(),
+                    "missing".into(),
+                ]),
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
-    assert_eq!(ids(&selected), ["completed:1023", "queued:earlier", "queued:later"]);
+    assert_eq!(
+        ids(&selected),
+        ["completed:1023", "queued:earlier", "queued:later"]
+    );
     let combined = app
-        .projection_records("write", query(ProjectionRecordFilter {
-            run_ids: Some(vec!["completed:1023".into(), "queued:later".into(), "queued:other".into()]),
-            run_statuses: Some(vec!["queued".into()]),
-            ..Default::default()
-        }))
+        .projection_records(
+            "write",
+            query(ProjectionRecordFilter {
+                run_ids: Some(vec![
+                    "completed:1023".into(),
+                    "queued:later".into(),
+                    "queued:other".into(),
+                ]),
+                run_statuses: Some(vec!["queued".into()]),
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
     assert_eq!(ids(&combined), ["queued:later"]);
     for filter in [
-        ProjectionRecordFilter { run_ids: Some(vec![]), ..Default::default() },
-        ProjectionRecordFilter { run_statuses: Some(vec![]), ..Default::default() },
-        ProjectionRecordFilter { run_ids: Some(vec!["queued:later".into()]), run_statuses: Some(vec![]), ..Default::default() },
+        ProjectionRecordFilter {
+            run_ids: Some(vec![]),
+            ..Default::default()
+        },
+        ProjectionRecordFilter {
+            run_statuses: Some(vec![]),
+            ..Default::default()
+        },
+        ProjectionRecordFilter {
+            run_ids: Some(vec!["queued:later".into()]),
+            run_statuses: Some(vec![]),
+            ..Default::default()
+        },
     ] {
-        assert!(ids(&app.projection_records("write", query(filter)).await.unwrap()).is_empty());
+        assert!(
+            ids(&app
+                .projection_records("write", query(filter))
+                .await
+                .unwrap())
+            .is_empty()
+        );
     }
     assert!(matches!(
-        app.projection_records("write", query(ProjectionRecordFilter::default())).await,
+        app.projection_records("write", query(ProjectionRecordFilter::default()))
+            .await,
         Err(Error::IncompatibleStore)
     ));
     assert!(!app.has_active_writer());
@@ -695,11 +732,18 @@ async fn projection_read_indexes_backfill_and_follow_updates_savepoints_and_reop
 }
 
 fn schema() -> ApplicationSchema {
-    let mut tables: Vec<_> = SPECS.iter().map(|spec| ApplicationTable {
-        name: spec.name.into(),
-        columns: spec.columns.iter().map(|(name, _)| (*name).into()).collect(),
-        primary_key: spec.primary.iter().map(|name| (*name).into()).collect(),
-    }).collect();
+    let mut tables: Vec<_> = SPECS
+        .iter()
+        .map(|spec| ApplicationTable {
+            name: spec.name.into(),
+            columns: spec
+                .columns
+                .iter()
+                .map(|(name, _)| (*name).into())
+                .collect(),
+            primary_key: spec.primary.iter().map(|name| (*name).into()).collect(),
+        })
+        .collect();
     tables.push(ApplicationTable {
         name: crate::application_turn_item_counts::TABLE.into(),
         columns: vec!["thread_id".into(), "run_key".into(), "item_count".into()],
@@ -1587,49 +1631,171 @@ async fn turn_item_and_interrupt_guards_share_reserved_writer_and_exact_current_
     let mut owner = initialize(&store).await;
     let mut competing = ApplicationTransactions::new(store.clone());
     prepare(&store).await;
-    let item = |id: &str, ordinal: i64, text: &str| json!({
-        "id":id,"threadId":"thread","runId":null,"nodeId":null,"providerThreadId":null,
-        "providerTurnId":null,"parentItemId":null,"ordinal":ordinal,"type":"reasoning",
-        "status":"running","updatedAt":NOW,"text":text,
-    });
+    let item = |id: &str, ordinal: i64, text: &str| {
+        json!({
+            "id":id,"threadId":"thread","runId":null,"nodeId":null,"providerThreadId":null,
+            "providerTurnId":null,"parentItemId":null,"ordinal":ordinal,"type":"reasoning",
+            "status":"running","updatedAt":NOW,"text":text,
+        })
+    };
     let original = item("reasoning", 1, "before");
     let unchanged = |payload: &Value| ProjectionGuard::TurnItemUnchanged {
-        turn_item_id: "reasoning".into(), expected_json: payload.to_string(),
+        turn_item_id: "reasoning".into(),
+        expected_json: payload.to_string(),
     };
     let pending = |thread: &str| ProjectionGuard::InterruptPending {
-        thread_id: thread.into(), request_id: "interrupt-request".into(), result_id: "interrupt-result".into(),
+        thread_id: thread.into(),
+        request_id: "interrupt-request".into(),
+        result_id: "interrupt-result".into(),
     };
     owner.begin("first").await.unwrap();
-    apply(&mut owner, "first", event("thread.created", "thread", thread("thread"))).await.unwrap();
-    assert!(!owner.projections_guard("first", unchanged(&original)).await.unwrap());
-    apply(&mut owner, "first", event("turn-item.updated", "thread", original.clone())).await.unwrap();
-    assert!(owner.projections_guard("first", unchanged(&original)).await.unwrap());
-    assert!(!owner.projections_guard("first", ProjectionGuard::TurnItemUnchanged {
-        turn_item_id: "reasoning".into(), expected_json: format!(" {}", original),
-    }).await.unwrap());
-    assert!(!owner.projections_guard("first", pending("thread")).await.unwrap());
-    apply(&mut owner, "first", event("turn-item.updated", "thread", item("interrupt-request", 2, "stop"))).await.unwrap();
-    assert!(owner.projections_guard("first", pending("thread")).await.unwrap());
-    assert!(!owner.projections_guard("first", pending("other-thread")).await.unwrap());
+    apply(
+        &mut owner,
+        "first",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !owner
+            .projections_guard("first", unchanged(&original))
+            .await
+            .unwrap()
+    );
+    apply(
+        &mut owner,
+        "first",
+        event("turn-item.updated", "thread", original.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        owner
+            .projections_guard("first", unchanged(&original))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owner
+            .projections_guard(
+                "first",
+                ProjectionGuard::TurnItemUnchanged {
+                    turn_item_id: "reasoning".into(),
+                    expected_json: format!(" {}", original),
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
+    apply(
+        &mut owner,
+        "first",
+        event(
+            "turn-item.updated",
+            "thread",
+            item("interrupt-request", 2, "stop"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owner
+            .projections_guard("first", pending("other-thread"))
+            .await
+            .unwrap()
+    );
     // The competitor cannot change either protected row between a guard and its writes.
-    assert!(matches!(competing.begin_mode("competing", ApplicationTransactionMode::Write, Some(1)).await, Err(Error::WriterBusy)));
+    assert!(matches!(
+        competing
+            .begin_mode("competing", ApplicationTransactionMode::Write, Some(1))
+            .await,
+        Err(Error::WriterBusy)
+    ));
     let changed = item("reasoning", 1, "after-without-timestamp-change");
-    apply(&mut owner, "first", event("turn-item.updated", "thread", changed.clone())).await.unwrap();
+    apply(
+        &mut owner,
+        "first",
+        event("turn-item.updated", "thread", changed.clone()),
+    )
+    .await
+    .unwrap();
     owner.savepoint("first", "result").await.unwrap();
-    apply(&mut owner, "first", event("turn-item.updated", "thread", item("interrupt-result", 3, "done"))).await.unwrap();
-    assert!(!owner.projections_guard("first", pending("thread")).await.unwrap());
+    apply(
+        &mut owner,
+        "first",
+        event(
+            "turn-item.updated",
+            "thread",
+            item("interrupt-result", 3, "done"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
     owner.rollback_to("first", "result").await.unwrap();
     owner.release("first", "result").await.unwrap();
-    assert!(owner.projections_guard("first", pending("thread")).await.unwrap());
+    assert!(
+        owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
     owner.commit("first").await.unwrap();
     competing.begin("second").await.unwrap();
-    assert!(!competing.projections_guard("second", unchanged(&original)).await.unwrap());
-    assert!(competing.projections_guard("second", unchanged(&changed)).await.unwrap());
-    assert!(competing.projections_guard("second", pending("thread")).await.unwrap());
-    apply(&mut competing, "second", event("turn-item.updated", "thread", item("interrupt-result", 3, "done"))).await.unwrap();
+    assert!(
+        !competing
+            .projections_guard("second", unchanged(&original))
+            .await
+            .unwrap()
+    );
+    assert!(
+        competing
+            .projections_guard("second", unchanged(&changed))
+            .await
+            .unwrap()
+    );
+    assert!(
+        competing
+            .projections_guard("second", pending("thread"))
+            .await
+            .unwrap()
+    );
+    apply(
+        &mut competing,
+        "second",
+        event(
+            "turn-item.updated",
+            "thread",
+            item("interrupt-result", 3, "done"),
+        ),
+    )
+    .await
+    .unwrap();
     competing.commit("second").await.unwrap();
     owner.begin("final").await.unwrap();
-    assert!(!owner.projections_guard("final", pending("thread")).await.unwrap());
+    assert!(
+        !owner
+            .projections_guard("final", pending("thread"))
+            .await
+            .unwrap()
+    );
     owner.rollback("final").await.unwrap();
 }
 
@@ -1641,32 +1807,102 @@ async fn turn_item_counts_follow_cross_run_moves_deletion_and_nested_rollback() 
     prepare(&store).await;
     prepare_reads(&store).await;
     let counts = crate::application_turn_item_counts::TABLE;
-    let item = |thread: &str, run: Option<&str>| json!({
-        "id":"counted-item","threadId":thread,"runId":run,"nodeId":null,
-        "providerThreadId":null,"providerTurnId":null,"parentItemId":null,"ordinal":1,
-        "type":"assistant_message","status":"completed","updatedAt":NOW,
-    });
+    let item = |thread: &str, run: Option<&str>| {
+        json!({
+            "id":"counted-item","threadId":thread,"runId":run,"nodeId":null,
+            "providerThreadId":null,"providerTurnId":null,"parentItemId":null,"ordinal":1,
+            "type":"assistant_message","status":"completed","updatedAt":NOW,
+        })
+    };
     app.begin("write").await.unwrap();
-    apply(&mut app, "write", event("turn-item.updated", "first", item("first", None))).await.unwrap();
-    let count = app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().unwrap();
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "first", item("first", None)),
+    )
+    .await
+    .unwrap();
+    let count = app
+        .get("write", counts, &[text_cell("first"), text_cell("")])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(integer(&count, "item_count").unwrap(), 1);
     app.savepoint("write", "move").await.unwrap();
-    apply(&mut app, "write", event("turn-item.updated", "second", item("second", Some("run")))).await.unwrap();
-    assert!(app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().is_none());
-    assert_eq!(integer(&app.get("write", counts, &[text_cell("second"), text_cell("run")]).await.unwrap().unwrap(), "item_count").unwrap(), 1);
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "second", item("second", Some("run"))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        app.get("write", counts, &[text_cell("first"), text_cell("")])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        integer(
+            &app.get("write", counts, &[text_cell("second"), text_cell("run")])
+                .await
+                .unwrap()
+                .unwrap(),
+            "item_count"
+        )
+        .unwrap(),
+        1
+    );
     app.rollback_to("write", "move").await.unwrap();
-    assert!(app.get("write", counts, &[text_cell("second"), text_cell("run")]).await.unwrap().is_none());
-    assert_eq!(integer(&app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().unwrap(), "item_count").unwrap(), 1);
+    assert!(
+        app.get("write", counts, &[text_cell("second"), text_cell("run")])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        integer(
+            &app.get("write", counts, &[text_cell("first"), text_cell("")])
+                .await
+                .unwrap()
+                .unwrap(),
+            "item_count"
+        )
+        .unwrap(),
+        1
+    );
     // The projection owner's deletion path must remove an empty group in the
     // same transaction, including data removed by retention/normalization.
     let mut session = app.take("write").unwrap();
-    delete_row(&mut session.transaction, &session.catalog, ITEMS, &[text_cell("counted-item")]).await.unwrap();
+    delete_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("counted-item")],
+    )
+    .await
+    .unwrap();
     app.finish("write", session, Ok(())).await.unwrap();
-    assert!(app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().is_none());
+    assert!(
+        app.get("write", counts, &[text_cell("first"), text_cell("")])
+            .await
+            .unwrap()
+            .is_none()
+    );
     app.rollback("write").await.unwrap();
     app.begin("verify").await.unwrap();
-    assert!(app.get("verify", ITEMS, &[text_cell("counted-item")]).await.unwrap().is_none());
-    assert!(app.get("verify", counts, &[text_cell("first"), text_cell("")]).await.unwrap().is_none());
+    assert!(
+        app.get("verify", ITEMS, &[text_cell("counted-item")])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.get("verify", counts, &[text_cell("first"), text_cell("")])
+            .await
+            .unwrap()
+            .is_none()
+    );
     app.rollback("verify").await.unwrap();
 }
 
@@ -1704,40 +1940,73 @@ async fn rolled_back_attempts_follow_run_source_order_and_preserve_thread_owners
         ("completed-run", "a", 1, "thread"),
         ("foreign-run", "foreign", 1, "thread"),
     ] {
-        apply(&mut app, "write", event("run-attempt.created", owner, json!({
-            "id":id,"runId":run_id,"attemptOrdinal":ordinal,"rootNodeId":"node",
-            "providerInstanceId":"instance","providerThreadId":"provider",
-            "providerTurnId":null,"status":"completed",
-        }))).await.unwrap();
+        apply(
+            &mut app,
+            "write",
+            event(
+                "run-attempt.created",
+                owner,
+                json!({
+                    "id":id,"runId":run_id,"attemptOrdinal":ordinal,"rootNodeId":"node",
+                    "providerInstanceId":"instance","providerThreadId":"provider",
+                    "providerTurnId":null,"status":"completed",
+                }),
+            ),
+        )
+        .await
+        .unwrap();
     }
-    let query = || serde_json::from_value(json!({
-        "kind":"rolledback_attempts","thread_id":"thread",
-    })).unwrap();
+    let query = || {
+        serde_json::from_value(json!({
+            "kind":"rolledback_attempts","thread_id":"thread",
+        }))
+        .unwrap()
+    };
     let expected = json!([
         {"id":"z-second"},{"id":"z-first"},{"id":"b-second"},{"id":"b-first"},
     ]);
-    assert_eq!(app.projections_context("write", query()).await.unwrap(), expected);
+    assert_eq!(
+        app.projections_context("write", query()).await.unwrap(),
+        expected
+    );
     app.savepoint("write", "status").await.unwrap();
     let mut changed = run("z", 9);
     changed["status"] = json!("completed");
-    apply(&mut app, "write", event("run.updated", "thread", changed.clone())).await.unwrap();
-    assert_eq!(app.projections_context("write", query()).await.unwrap(), json!([
-        {"id":"b-second"},{"id":"b-first"},
-    ]));
+    apply(
+        &mut app,
+        "write",
+        event("run.updated", "thread", changed.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        app.projections_context("write", query()).await.unwrap(),
+        json!([
+            {"id":"b-second"},{"id":"b-first"},
+        ])
+    );
     app.rollback_to("write", "status").await.unwrap();
     app.release("write", "status").await.unwrap();
-    assert_eq!(app.projections_context("write", query()).await.unwrap(), expected);
+    assert_eq!(
+        app.projections_context("write", query()).await.unwrap(),
+        expected
+    );
     // Updating a selected row retains its original source order.
     changed["status"] = json!("rolled_back");
     changed["completedAt"] = json!(NOW);
-    apply(&mut app, "write", event("run.updated", "thread", changed)).await.unwrap();
+    apply(&mut app, "write", event("run.updated", "thread", changed))
+        .await
+        .unwrap();
     app.commit("write").await.unwrap();
     drop(app);
     store.shutdown().await.unwrap();
     let reopened = fixture.connect().await;
     let mut app = ApplicationTransactions::new(reopened.clone());
     app.begin("read").await.unwrap();
-    assert_eq!(app.projections_context("read", query()).await.unwrap(), expected);
+    assert_eq!(
+        app.projections_context("read", query()).await.unwrap(),
+        expected
+    );
     app.rollback("read").await.unwrap();
 }
 

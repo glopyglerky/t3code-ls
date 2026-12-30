@@ -605,7 +605,8 @@ async fn unknown_or_incompletely_closed_native_process_never_authorizes_cleanup(
 }
 
 #[tokio::test]
-async fn stopped_native_process_with_unresolved_outcome_cannot_authorize_cleanup_without_requests() {
+async fn stopped_native_process_with_unresolved_outcome_cannot_authorize_cleanup_without_requests()
+{
     for uncertainty in [
         Some(json!(true)),
         None,

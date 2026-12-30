@@ -253,8 +253,17 @@ async fn status_poll_does_not_require_a_writer_even_with_uncommitted_work() {
     let detailed = store.storage_statistics().await.unwrap();
     app.begin("writing").await.unwrap();
     let poll = store.storage_footprint().await.unwrap();
-    assert_eq!(poll.database_bytes, std::fs::metadata(fixture.path()).unwrap().len());
-    assert_eq!(poll.filesystem_bytes.is_some(), detailed.filesystem_bytes.is_some());
-    assert!(matches!(store.storage_statistics().await, Err(Error::WriterBusy)));
+    assert_eq!(
+        poll.database_bytes,
+        std::fs::metadata(fixture.path()).unwrap().len()
+    );
+    assert_eq!(
+        poll.filesystem_bytes.is_some(),
+        detailed.filesystem_bytes.is_some()
+    );
+    assert!(matches!(
+        store.storage_statistics().await,
+        Err(Error::WriterBusy)
+    ));
     app.rollback("writing").await.unwrap();
 }

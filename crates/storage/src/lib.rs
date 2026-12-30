@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod backend;
-#[cfg(feature = "packaged-event-accounting-fixture")]
-pub mod packaged_event_accounting;
 #[cfg(all(test, feature = "ordered-engine-fixture"))]
 mod ordered_engine_fixture;
+#[cfg(feature = "packaged-event-accounting-fixture")]
+pub mod packaged_event_accounting;
 
 #[cfg(target_os = "linux")]
 #[path = "../../../apps/server/src/persistence/redb_forward_child_readiness.rs"]
@@ -220,7 +220,10 @@ impl fmt::Display for Error {
                 write!(f, "The database is not a supported t3 code ls store")
             }
             Self::RecoveryRequired => {
-                write!(f, "The native database requires recovery after an unclean shutdown")
+                write!(
+                    f,
+                    "The native database requires recovery after an unclean shutdown"
+                )
             }
             Self::StaleRevision { expected, actual } => write!(
                 f,

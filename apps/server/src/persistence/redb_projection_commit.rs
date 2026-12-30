@@ -76,7 +76,14 @@ async fn write_row(
     if name == ITEMS && previous.as_ref().is_some_and(|old| old.row == row) {
         return Ok(());
     }
-    retention::replace(tx, catalog, name, previous.as_ref().map(|old| &old.row), Some(&row)).await?;
+    retention::replace(
+        tx,
+        catalog,
+        name,
+        previous.as_ref().map(|old| &old.row),
+        Some(&row),
+    )
+    .await?;
     if name == MESSAGES {
         if let Some(rowid) = crate::application_message_rowids::replace(
             tx,
@@ -97,7 +104,13 @@ async fn write_row(
         }
     }
     if name == ITEMS {
-        crate::application_turn_item_counts::replace(tx, catalog, previous.as_ref().map(|old| &old.row), Some(&row)).await?;
+        crate::application_turn_item_counts::replace(
+            tx,
+            catalog,
+            previous.as_ref().map(|old| &old.row),
+            Some(&row),
+        )
+        .await?;
     }
     read_index::replace(
         tx,
@@ -135,7 +148,8 @@ async fn delete_row(
             }
         }
         if name == ITEMS {
-            crate::application_turn_item_counts::replace(tx, catalog, Some(&previous.row), None).await?;
+            crate::application_turn_item_counts::replace(tx, catalog, Some(&previous.row), None)
+                .await?;
         }
         read_index::replace(tx, catalog, name, Some(&previous.row), None).await?;
     }
@@ -1215,7 +1229,11 @@ impl Store {
             }
             state
         } else {
-            tx.put(managed_marker(&catalog, crate::application_turn_item_counts::TABLE), encode(&OWNER)?).await?;
+            tx.put(
+                managed_marker(&catalog, crate::application_turn_item_counts::TABLE),
+                encode(&OWNER)?,
+            )
+            .await?;
             for spec in SPECS {
                 let marker = managed_marker(&catalog, spec.name);
                 if tx.get(&marker).await?.is_some() {
@@ -1472,7 +1490,9 @@ async fn upsert_projection(
         row.insert((*column).into(), value);
     }
     if name == MESSAGES {
-        let search_text = payload.get("text").and_then(Value::as_str)
+        let search_text = payload
+            .get("text")
+            .and_then(Value::as_str)
             .and_then(crate::application_message_search_text::readable_search_text);
         row.insert("search_text".into(), nullable_cell(search_text.as_deref()));
     }
@@ -1866,14 +1886,23 @@ async fn guard(session: &mut Session, guard: ProjectionGuard) -> Result<bool> {
             };
             Ok(text(&provider.row, "payload_json")? == expected_json)
         }
-        ProjectionGuard::TurnItemUnchanged { turn_item_id, expected_json } => {
-            let Some(item) = read_row(tx, catalog, ITEMS, &[text_cell(&turn_item_id)]).await? else {
+        ProjectionGuard::TurnItemUnchanged {
+            turn_item_id,
+            expected_json,
+        } => {
+            let Some(item) = read_row(tx, catalog, ITEMS, &[text_cell(&turn_item_id)]).await?
+            else {
                 return Ok(false);
             };
             Ok(text(&item.row, "payload_json")? == expected_json)
         }
-        ProjectionGuard::InterruptPending { thread_id, request_id, result_id } => {
-            let Some(request) = read_row(tx, catalog, ITEMS, &[text_cell(&request_id)]).await? else {
+        ProjectionGuard::InterruptPending {
+            thread_id,
+            request_id,
+            result_id,
+        } => {
+            let Some(request) = read_row(tx, catalog, ITEMS, &[text_cell(&request_id)]).await?
+            else {
                 return Ok(false);
             };
             if text(&request.row, "thread_id")? != thread_id {
@@ -2034,20 +2063,27 @@ impl ApplicationTransactions {
         };
         // Imported rows may contain JavaScript-only string representations.
         // The adapter still validates the original payload with its schema.
-        let eligible = serde_json::from_str::<Value>(&payload_json).ok().map(|payload| {
-            let same_turn = match provider_turn_id {
-                Some(expected) => payload["providerTurnId"].as_str().map(js_trim) == Some(expected),
-                None => payload.get("providerTurnId") == Some(&Value::Null),
-            };
-            same_turn
-                && payload["kind"] == "user_input"
-                && payload["status"] == "pending"
-                && matches!(
-                    payload["responseCapability"]["type"].as_str(),
-                    Some("live" | "not_resumable")
-                )
-        });
-        Ok(Some(UserInputCancellation { eligible, payload_json }))
+        let eligible = serde_json::from_str::<Value>(&payload_json)
+            .ok()
+            .map(|payload| {
+                let same_turn = match provider_turn_id {
+                    Some(expected) => {
+                        payload["providerTurnId"].as_str().map(js_trim) == Some(expected)
+                    }
+                    None => payload.get("providerTurnId") == Some(&Value::Null),
+                };
+                same_turn
+                    && payload["kind"] == "user_input"
+                    && payload["status"] == "pending"
+                    && matches!(
+                        payload["responseCapability"]["type"].as_str(),
+                        Some("live" | "not_resumable")
+                    )
+            });
+        Ok(Some(UserInputCancellation {
+            eligible,
+            payload_json,
+        }))
     }
 
     pub async fn projections_mark_applied(
