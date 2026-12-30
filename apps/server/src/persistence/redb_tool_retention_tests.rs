@@ -338,3 +338,143 @@ async fn tool_retention_consumes_body_entries_once_until_the_item_changes() {
     assert_eq!(pass(&mut app, now() + 30 * DAY).await, 1);
     assert_eq!(item(&mut app, "failed").await["outputExpired"], true);
 }
+
+#[tokio::test]
+async fn tool_retention_retries_compaction_only_after_last_live_pin_clears() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for (id, ordinal) in [("busy", 1), ("other", 2)] {
+        apply(
+            &mut app,
+            "seed",
+            event("run.created", "thread", run(id, ordinal)),
+        )
+        .await
+        .unwrap();
+    }
+    let mut marker = command("compact", "thread", 2);
+    marker["type"] = json!("compaction");
+    marker["runId"] = json!("busy");
+    marker.as_object_mut().unwrap().remove("output");
+    for body in [
+        command("eligible", "thread", 1),
+        marker,
+        command("after", "thread", 3),
+    ] {
+        apply(&mut app, "seed", event("turn-item.updated", "thread", body))
+            .await
+            .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    let due = now() + 2 * DAY;
+    assert_eq!(pass(&mut app, due).await, 0);
+    assert_eq!(step(&mut app, due, true).await["more"], false);
+    drop(app);
+    let mut app = ApplicationTransactions::new(store.clone());
+    for (id, ordinal) in [("busy", 1), ("other", 2)] {
+        let mut done = run(id, ordinal);
+        done["status"] = json!("completed");
+        app.begin("release").await.unwrap();
+        apply(&mut app, "release", event("run.updated", "thread", done))
+            .await
+            .unwrap();
+        app.commit("release").await.unwrap();
+        if id == "busy" {
+            assert_eq!(pass(&mut app, due).await, 0);
+        }
+    }
+    // Rollback must leave the wake-up or its original marker recoverable.
+    step(&mut app, due, false).await;
+    assert_eq!(item(&mut app, "eligible").await["output"], "x".repeat(8192));
+    drop(app);
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(pass(&mut app, due).await, 1);
+    assert_eq!(item(&mut app, "eligible").await["outputExpired"], true);
+    assert_eq!(item(&mut app, "after").await["output"], "x".repeat(8192));
+    assert_eq!(step(&mut app, due, true).await["more"], false);
+}
+
+#[tokio::test]
+async fn tool_retention_resumes_a_partial_page_and_rechecks_a_replaced_marker() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for n in 1..=12 {
+        let body = command(&format!("body-{n}"), "thread", n);
+        apply(&mut app, "seed", event("turn-item.updated", "thread", body))
+            .await
+            .unwrap();
+    }
+    let marker = |id: &str, n| {
+        let mut item = command(id, "thread", n);
+        item["type"] = json!("compaction");
+        item.as_object_mut().unwrap().remove("output");
+        item
+    };
+    // A failed replacement must revoke its old parked cursor.
+    for body in [
+        marker("first", 13),
+        marker("second", 15),
+        command("late", "thread", 14),
+    ] {
+        apply(&mut app, "seed", event("turn-item.updated", "thread", body))
+            .await
+            .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now()).await, 0);
+    let due = now() + 2 * DAY;
+    assert_eq!(step(&mut app, due, true).await["expired"], 10);
+    app.begin("pin").await.unwrap();
+    apply(
+        &mut app,
+        "pin",
+        event("run.created", "thread", run("busy", 1)),
+    )
+    .await
+    .unwrap();
+    app.commit("pin").await.unwrap();
+    assert_eq!(pass(&mut app, due).await, 0);
+    app.begin("release").await.unwrap();
+    let mut replaced = marker("second", 15);
+    replaced["status"] = json!("failed");
+    apply(
+        &mut app,
+        "release",
+        event("turn-item.updated", "thread", replaced),
+    )
+    .await
+    .unwrap();
+    let mut done = run("busy", 1);
+    done["status"] = json!("completed");
+    apply(&mut app, "release", event("run.updated", "thread", done))
+        .await
+        .unwrap();
+    app.commit("release").await.unwrap();
+    drop(app);
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(pass(&mut app, due).await, 2);
+    assert_eq!(item(&mut app, "late").await["output"], "x".repeat(8192));
+    assert_eq!(step(&mut app, due, true).await["more"], false);
+}

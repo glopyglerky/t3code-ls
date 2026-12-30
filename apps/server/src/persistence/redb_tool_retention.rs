@@ -76,6 +76,64 @@ fn compact_key(c: &ApplicationCatalog, id: &str, time: i64) -> Vec<u8> {
     )
 }
 
+// A thread pin may outlive several maintenance passes. Keep its exact cursor
+// off the due queue until a dependency changes. Never scan its history to
+// rediscover a compaction. Parked entries are local to the catalog generation.
+fn waiting(c: &ApplicationCatalog, thread: &str) -> Vec<u8> {
+    location(c, &format!("waiting/{}/", request_digest(&json!(thread))))
+}
+
+fn parked(c: &ApplicationCatalog, thread: &str, id: &str) -> Vec<u8> {
+    let mut key = waiting(c, thread);
+    key.extend_from_slice(request_digest(&json!(id)).as_bytes());
+    key
+}
+
+fn wake_key(c: &ApplicationCatalog, thread: &str) -> Vec<u8> {
+    location(c, &format!("wake/{}", request_digest(&json!(thread))))
+}
+
+// Process at most one wake and one compaction per maintenance transaction.
+// A new pin can arrive before the worker runs. In that case the next release
+// will wake the same thread again.
+async fn wake_one(tx: &mut Transaction, c: &ApplicationCatalog) -> Result<bool> {
+    let prefix = location(c, "wake/");
+    let Some((key, value)) = tx.scan(&prefix, &prefix_end(&prefix), 1).await?.pop() else {
+        return Ok(false);
+    };
+    let thread: String = decode(&value)?;
+    if key != wake_key(c, &thread) {
+        return Err(Error::IncompatibleStore);
+    }
+    if !blocked(tx, c, &thread).await? {
+        let prefix = waiting(c, &thread);
+        let mut rows = tx.scan(&prefix, &prefix_end(&prefix), 2).await?.into_iter();
+        if let Some((park, bytes)) = rows.next() {
+            let (id, at, after): (String, i64, Option<Vec<u8>>) = decode(&bytes)?;
+            if park != parked(c, &thread, &id) {
+                return Err(Error::IncompatibleStore);
+            }
+            tx.delete(park).await?;
+            // A previous client may have removed or replaced this marker.
+            if let Some(row) = read_row(tx, c, ITEMS, &[text_cell(&id)]).await?
+                && compaction(&row.row)
+                && text(&row.row, "thread_id")? == thread
+                && timestamp(&row.row) == Some(at)
+            {
+                let due = compact_key(c, &id, at);
+                if tx.get(&due).await?.is_none() {
+                    tx.put(due, encode(&(id, after))?).await?;
+                }
+            }
+            if rows.next().is_some() {
+                return Ok(true);
+            }
+        }
+    }
+    tx.delete(key).await?;
+    Ok(true)
+}
+
 fn trim(row: &Row) -> Option<String> {
     let raw = row["payload_json"]["value"].as_str()?;
     let p: Value = serde_json::from_str(raw).ok()?;
@@ -234,6 +292,7 @@ async fn index(
             if add {
                 tx.put(key, encode(&(id, Option::<Vec<u8>>::None))?).await?;
             } else {
+                tx.delete(parked(c, &text(row, "thread_id")?, &id)).await?;
                 tx.delete(key).await?;
             }
         }
@@ -253,6 +312,12 @@ async fn index(
                     tx.put(key, vec![1]).await?;
                 } else {
                     tx.delete(key).await?;
+                    if !thread.is_empty() {
+                        let prefix = waiting(c, &thread);
+                        if !tx.scan(&prefix, &prefix_end(&prefix), 1).await?.is_empty() {
+                            tx.put(wake_key(c, &thread), encode(&thread)?).await?;
+                        }
+                    }
                 }
             }
         }
@@ -277,6 +342,18 @@ pub(super) async fn replace(
         return Ok(());
     }
     if tx.get(&location(c, "cursor")).await?.is_none() {
+        return Ok(());
+    }
+    // A progress update usually preserves both the pin owner and its scope.
+    // Avoid deleting and restoring that pin or probing the waiting queue.
+    if name != ITEMS
+        && let (Some(before), Some(after)) = (old, new)
+        && spec(name)
+            .primary
+            .iter()
+            .all(|column| before[*column] == after[*column])
+        && pins(name, before)? == pins(name, after)?
+    {
         return Ok(());
     }
     if let Some(row) = old {
@@ -365,6 +442,14 @@ async fn compact_page(
         return Err(Error::IncompatibleStore);
     }
     let tid = text(&marker, "thread_id")?;
+    if blocked(tx, c, &tid).await? {
+        tx.delete(key).await?;
+        tx.put(parked(c, &tid, &id), encode(&(id, at, after))?)
+            .await?;
+        return Ok(Some(
+            json!({"more":true,"scanned":0,"expired":0,"removed_bytes":0}),
+        ));
+    }
     let thread = read_row(tx, c, THREADS, &[text_cell(&tid)]).await?;
     let valid_run = if let Some(run) = nullable(&marker, "run_id")? {
         read_row(tx, c, RUNS, &[text_cell(&run)])
@@ -380,8 +465,6 @@ async fn compact_page(
             .as_ref()
             .and_then(|t| deadline(&t.row, &marker))
             .is_none()
-        || blocked(tx, c, &tid).await?
-        || blocked(tx, c, "").await?
     {
         tx.delete(key).await?;
         return Ok(Some(
@@ -474,6 +557,11 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
         tx.put(state_key, encode(&cursor)?).await?;
         return Ok(json!({"more":true,"scanned":scanned,"expired":0,"removed_bytes":0}));
     }
+    // An unreadable dependency pins all history. Leave both queues intact.
+    if blocked(tx, c, "").await? {
+        return Ok(json!({"more":false,"scanned":0,"expired":0,"removed_bytes":0}));
+    }
+    let woke = wake_one(tx, c).await?;
     if let Some(result) = compact_page(tx, c, now).await? {
         return Ok(result);
     }
@@ -498,7 +586,7 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
             continue;
         };
         let due = deadline(&thread.row, &item.row).unwrap_or(now + DAY);
-        if due > now || blocked(tx, c, &thread_id).await? || blocked(tx, c, "").await? {
+        if due > now || blocked(tx, c, &thread_id).await? {
             schedule(tx, c, &id, Some(due.max(now + DAY))).await?;
             continue;
         }
@@ -506,5 +594,7 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
         removed += saved;
         expired += usize::from(saved > 0);
     }
-    Ok(json!({"more":scanned==PAGE,"scanned":scanned,"expired":expired,"removed_bytes":removed}))
+    Ok(
+        json!({"more":woke || scanned==PAGE,"scanned":scanned,"expired":expired,"removed_bytes":removed}),
+    )
 }
