@@ -2037,3 +2037,252 @@ async fn rolled_back_attempts_follow_run_source_order_and_preserve_thread_owners
 
 #[path = "redb_tool_retention_tests.rs"]
 mod tool_retention_tests;
+
+#[tokio::test]
+async fn queued_input_092_counts_are_json_guarded_atomic_and_rebuilt_from_v1() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("write").await.unwrap();
+    let mut r = run("run", 1);
+    r["status"] = json!("queued");
+    apply(&mut app, "write", event("run.created", "thread", r))
+        .await
+        .unwrap();
+    let cases: Vec<(String, String, bool)> =
+        serde_json::from_str(include_str!("fixtures/queued-input-092.json")).unwrap();
+    for (i, (kind, raw, _)) in cases.iter().enumerate() {
+        let mut row = spec(ITEMS)
+            .columns
+            .iter()
+            .map(|(name, kind)| {
+                (
+                    (*name).to_owned(),
+                    match kind {
+                        T => text_cell("fixture"),
+                        I => int_cell(1),
+                        NT | NI => nullable_cell(None),
+                    },
+                )
+            })
+            .collect::<Map<String, Value>>();
+        for (name, value) in [
+            ("turn_item_id", i.to_string()),
+            ("thread_id", "thread".into()),
+            ("run_id", "run".into()),
+            ("type", kind.clone()),
+            ("payload_json", raw.clone()),
+        ] {
+            row.insert(name.into(), text_cell(&value));
+        }
+        let mut session = app.take("write").unwrap();
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_index::count_equal(
+                &mut session,
+                ITEMS,
+                "_queued_input_run",
+                &json!([text_cell("thread"), text_cell("run")])
+            )
+            .await
+            .unwrap(),
+            cases[..=i].iter().filter(|v| v.2).count() as u64,
+            "case {i}"
+        );
+        app.finish("write", session, Ok(())).await.unwrap();
+    }
+    let query = || ProjectionShellQuery::RunItemCounts {
+        thread_ids: vec!["thread".into(), "thread".into()],
+    };
+    let expected = json!([{"thread_id":"thread","run_id":"run","item_count":6}]);
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        expected
+    );
+    app.savepoint("write", "delete").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    delete_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap();
+    app.finish("write", session, Ok(())).await.unwrap();
+    // Removing an excluded queued input changes both counts atomically.
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        expected
+    );
+    app.rollback_to("write", "delete").await.unwrap();
+    app.release("write", "delete").await.unwrap();
+    app.savepoint("write", "move-queued").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    let mut moved = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    moved.insert("thread_id".into(), text_cell("other"));
+    moved.insert("run_id".into(), nullable_cell(None));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, moved)
+        .await
+        .unwrap();
+    for (thread, run, expected) in [("thread", Some("run"), 1), ("other", None, 1)] {
+        assert_eq!(
+            read_index::count_equal(
+                &mut session,
+                ITEMS,
+                "_queued_input_run",
+                &json!([text_cell(thread), nullable_cell(run)])
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+    }
+    app.finish("write", session, Ok(())).await.unwrap();
+    app.rollback_to("write", "move-queued").await.unwrap();
+    app.release("write", "move-queued").await.unwrap();
+    app.savepoint("write", "malformed-update").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    let mut changed = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    changed.insert("payload_json".into(), text_cell("{bad"));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, changed)
+        .await
+        .unwrap();
+    app.finish("write", session, Ok(())).await.unwrap();
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        json!([{"thread_id":"thread","run_id":"run","item_count":7}])
+    );
+    app.rollback_to("write", "malformed-update").await.unwrap();
+    app.release("write", "malformed-update").await.unwrap();
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        expected
+    );
+    app.commit("write").await.unwrap();
+    // Model the exact old readiness marker and absence of the newly introduced index.
+    let mut tx = store.db.begin().await.unwrap();
+    let catalog = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
+    let prep = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/preparation",
+        catalog.generation
+    ));
+    let mut state: Value = decode(&tx.get(&prep).await.unwrap().unwrap()).unwrap();
+    state["version"] = json!(1);
+    tx.put(prep, encode(&state).unwrap()).await.unwrap();
+    for kind in ["rows", "counts"] {
+        let prefix = store_key(&format!(
+            "application/generation/{}/projection-reads/v1/{kind}/{ITEMS}/_queued_input_run/",
+            catalog.generation
+        ));
+        for (key, _) in tx.scan(&prefix, &prefix_end(&prefix), 128).await.unwrap() {
+            tx.delete(key).await.unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+    app.begin("unprepared").await.unwrap();
+    assert!(app.projections_shell("unprepared", query()).await.is_err());
+    // A ready v1 owner may lack only the new queued witness. Missing an old
+    // relationship witness must still fail the mutation closed.
+    app.begin("legacy-write").await.unwrap();
+    let mut session = app.take("legacy-write").unwrap();
+    let mut changed = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    changed.insert("payload_json".into(), text_cell("{bad"));
+    write_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        changed.clone(),
+    )
+    .await
+    .unwrap();
+    let prefix = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/rows/{ITEMS}/thread_id/",
+        session.catalog.generation
+    ));
+    for (key, _) in session
+        .transaction
+        .scan(&prefix, &prefix_end(&prefix), 128)
+        .await
+        .unwrap()
+    {
+        session.transaction.delete(key).await.unwrap();
+    }
+    changed.insert("payload_json".into(), text_cell("{}"));
+    assert!(matches!(
+        write_row(&mut session.transaction, &session.catalog, ITEMS, changed).await,
+        Err(Error::IncompatibleStore)
+    ));
+    app.finish(
+        "legacy-write",
+        session,
+        Err::<(), _>(Error::IncompatibleStore),
+    )
+    .await
+    .unwrap_err();
+    drop(app);
+    // One bounded page, interruption, reopen, then idempotent completion.
+    let first = store.prepare_application_projection_reads().await.unwrap();
+    assert!(!first.prepared);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    prepare_reads(&store).await;
+    prepare_reads(&store).await;
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("read").await.unwrap();
+    assert_eq!(
+        app.projections_shell("read", query()).await.unwrap(),
+        expected
+    );
+    let audit = app
+        .projections_recovery(
+            "read",
+            ProjectionRecoveryQuery::UnreadablePage {
+                table: "turn_items".into(),
+                after: None,
+                limit: 32,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        audit["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["payload_json"] == "{bad")
+    );
+    app.rollback("read").await.unwrap();
+    store.shutdown().await.unwrap();
+}

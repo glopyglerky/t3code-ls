@@ -726,17 +726,27 @@ async fn settlement(session: &mut Session, thread: &Meta) -> Result<Option<Value
 
 async fn item_counts(session: &mut Session, ids: &[String], per_run: bool) -> Result<Value> {
     let mut groups: BTreeMap<(String, Option<String>), (u64, u64)> = BTreeMap::new();
-    for item in selected(session, ITEMS, Some(ids)).await? {
-        let key = (
-            text(&item.row, "thread_id")?,
-            nullable(&item.row, "run_id")?,
-        );
-        let counts = groups.entry(key).or_default();
-        counts.0 += 1;
-        counts.1 += u64::from(
-            item.col("type") == Some("user_message")
-                && item.pstr("inputIntent") == Some("queued_turn"),
-        );
+    for id in ids.iter().collect::<BTreeSet<_>>() {
+        // Count compact relationship rows without decoding corrupt bodies.
+        for item in window::equal_metadata(session, ITEMS, "thread_id", &text_cell(id)).await? {
+            let key = (
+                text(&item.row, "thread_id")?,
+                nullable(&item.row, "run_id")?,
+            );
+            groups.entry(key).or_default().0 += 1;
+        }
+    }
+    for ((thread, run), counts) in &mut groups {
+        counts.1 = read_index::count_equal(
+            session,
+            ITEMS,
+            "_queued_input_run",
+            &json!([text_cell(thread), nullable_cell(run.as_deref())]),
+        )
+        .await?;
+        if counts.1 > counts.0 {
+            return Err(Error::IncompatibleStore);
+        }
     }
     let mut rows = Vec::new();
     let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();

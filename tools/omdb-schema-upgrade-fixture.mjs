@@ -352,7 +352,7 @@ export async function verifyNativeSchemaUpgrade(executable) {
 /** Upgrade native schema 88 through the shell indexes and both Connect migrations. */
 export async function verifyNativeSchema88Upgrade(executable) {
   NodeAssert.equal(schema88.migrations.at(-1).id, "88");
-  NodeAssert.equal(currentSchema.migrations.at(-1).id, "91");
+  NodeAssert.equal(currentSchema.migrations.at(-1).id, "92");
   NodeAssert.deepEqual(schema88.schema, schema89.schema);
   NodeAssert.deepEqual(currentSchema.migrations.slice(0, 88), schema88.migrations);
   const fixture = await createFixture();
@@ -607,7 +607,7 @@ export async function verifyNativeSchema88Upgrade(executable) {
       version: 88,
       verify: verify(sourceRows, false),
     });
-    return "Schema-88 native homes upgrade to migration 91 through Omdb.make, preserve custom-title flags, search text, run counts and native-only edits across restart, rebuild worktree/family reads, retain source/import proof, retry interrupted activation and reject changed SQLite sources without writes";
+    return "Schema-88 native homes upgrade to migration 92 through Omdb.make, preserve custom-title flags, search text, run counts and native-only edits across restart, rebuild worktree/family reads, retain source/import proof, retry interrupted activation and reject changed SQLite sources without writes";
   } finally {
     await fixture.close();
   }
