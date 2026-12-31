@@ -236,6 +236,63 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     }),
   );
 
+  it.effect("promotes a queued remote task once and preserves a later result", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seedLiveParent("queued-start");
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("command:remote-delegate:queued-start"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "Run after the current turn.",
+        driver,
+        modelSelection,
+        remoteChild,
+        queued: true,
+      });
+      const initial = yield* orchestrator.getThreadProjection(parent.threadId);
+      const task = initial.subagents[0]!;
+      assert.equal(task.status, "pending");
+      assert.equal(initial.nodes.find((node) => node.id === task.id)?.status, "pending");
+      assert.equal(initial.turnItems.find((item) => item.nodeId === task.id)?.status, "pending");
+      const start = {
+        type: "delegated_task.remote.start" as const,
+        commandId: CommandId.make("command:remote-task-start:queued-start"),
+        parentThreadId: parent.threadId,
+        taskId: task.id,
+      };
+      yield* orchestrator.dispatch(start);
+      yield* orchestrator.dispatch(start);
+      const started = yield* orchestrator.getThreadProjection(parent.threadId);
+      assert.equal(started.subagents[0]?.status, "running");
+      assert.equal(started.nodes.find((node) => node.id === task.id)?.status, "running");
+      assert.equal(started.turnItems.find((item) => item.nodeId === task.id)?.status, "running");
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("command:remote-task-complete:queued-start"),
+        parentThreadId: parent.threadId,
+        taskId: task.id,
+        status: "completed",
+        result: "Kept final answer.",
+        stoppedThere: "ran-out",
+      });
+      yield* orchestrator.dispatch(start);
+      const ended = (yield* orchestrator.getThreadProjection(parent.threadId)).subagents[0]!;
+      assert.equal(ended.status, "completed");
+      assert.equal(ended.result, "Kept final answer.");
+      const rejected = yield* orchestrator
+        .dispatch({ ...start, commandId: CommandId.make("command:late-remote-start:queued-start") })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "OrchestratorDispatchError");
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(parent.threadId)).subagents[0]?.result,
+        "Kept final answer.",
+      );
+    }),
+  );
+
   it.effect("keeps a newer stop recoverable after an older acknowledgement", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

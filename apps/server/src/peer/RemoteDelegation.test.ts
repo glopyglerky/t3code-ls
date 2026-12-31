@@ -129,6 +129,8 @@ interface BoxThread {
   readonly finished: Deferred.Deferred<void>;
   /** Ends the later run a message sent there started, for a wait pinned to it. */
   readonly laterFinished: Deferred.Deferred<void>;
+  readonly queuedStarted: Deferred.Deferred<void>;
+  readonly queuedWaitReported: Ref.Ref<boolean>;
   /** While set, reading the thread there waits: completed once a read starts, released by `releaseRead`. */
   readonly holdRead: Ref.Ref<boolean>;
   readonly readStarted: Deferred.Deferred<void>;
@@ -170,6 +172,8 @@ const makeBoxThread = Effect.gen(function* () {
     interruptedOnce: yield* Deferred.make<void>(),
     finished: yield* Deferred.make<void>(),
     laterFinished: yield* Deferred.make<void>(),
+    queuedStarted: yield* Deferred.make<void>(),
+    queuedWaitReported: yield* Ref.make(false),
     holdRead: yield* Ref.make(false),
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
@@ -293,7 +297,28 @@ const boxToolkitLayer = (thread: BoxThread) => {
           });
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
-        if (input.runId === boxQueuedRunId) return yield* Effect.never;
+        if (input.runId === boxQueuedRunId) {
+          yield* Deferred.await(thread.queuedStarted);
+          // The first response observes promotion before the final answer.
+          if (!(yield* Ref.getAndSet(thread.queuedWaitReported, true))) {
+            return {
+              threadId: input.threadId,
+              run: { id: boxQueuedRunId, status: "running" } as OrchestrationV2Run,
+              timedOut: true,
+            };
+          }
+          const done = yield* Deferred.await(thread.laterFinished).pipe(
+            Effect.timeoutOption(input.timeoutMs),
+          );
+          return {
+            threadId: input.threadId,
+            run: {
+              id: boxQueuedRunId,
+              status: Option.isSome(done) ? "completed" : "running",
+            } as OrchestrationV2Run,
+            timedOut: Option.isNone(done),
+          };
+        }
         if (input.runId === boxLaterRunId) {
           const laterDone = yield* Deferred.await(thread.laterFinished).pipe(
             Effect.timeoutOption(input.timeoutMs),
@@ -495,7 +520,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
         Effect.as(
           (input.mode === "queue"
             ? { run: { id: boxQueuedRunId, status: "queued" }, delivery: "queued" }
-            : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }) as never,
+            : input.mode === "restart"
+              ? { run: { id: boxQueuedRunId, status: "starting" }, delivery: "restarted" }
+              : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }) as never,
         ),
       ),
   });
@@ -1994,7 +2021,11 @@ it.effect.each([
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a follow-up sent after the parent's own run ended is still a task", () =>
+it.effect.each([
+  { first: "finished", status: "running" },
+  { first: "still runs", mode: "queue", status: "pending" },
+  { first: "is stopped for it", mode: "restart", status: "running" },
+] as const)("a parent whose own run ended hears a follow-up to a task that $first", (row) =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -2008,10 +2039,13 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
       const delegated = yield* delegateToBox(a);
-      yield* Ref.set(thread.reply, "All green.");
-      yield* Ref.set(thread.status, "completed");
-      yield* Deferred.succeed(thread.finished, undefined);
-      yield* taskResult(a, delegated.taskId);
+      const finishFirst = Effect.gen(function* () {
+        yield* Ref.set(thread.reply, "All green.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ result: "All green." });
+      });
+      if (row.first === "finished") yield* finishFirst;
 
       // The parent's turn ends, while a background agent of its own still holds its credential.
       const now = yield* DateTime.now;
@@ -2046,26 +2080,58 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         ],
       });
 
-      const sent = yield* a.call("t3_thread_send", {
+      const send = a.call("t3_thread_send", {
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        ...("mode" in row ? { mode: row.mode } : {}),
       });
+      const sent = yield* send;
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUp = sent.structuredContent as { taskId?: NodeId };
       expect(followUp.taskId, JSON.stringify(followUp)).toBeDefined();
+      if (row.first === "is stopped for it") {
+        expect((yield* send).structuredContent).toMatchObject({ taskId: followUp.taskId });
+      }
       const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+      expect(tasks).toHaveLength(2);
       expect(tasks.find((task) => task.id === followUp.taskId)).toMatchObject({
         runId: parentRunId,
-        status: "running",
+        status: row.status,
       });
+      if (row.first !== "finished") {
+        yield* finishFirst;
+        const afterSequence = yield* a.threads.getThreadEventSequence(parentThreadId);
+        yield* Deferred.succeed(thread.queuedStarted, undefined);
+        if (row.first === "still runs") {
+          const promoted = yield* a.threads
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === followUp.taskId &&
+                  event.payload.status === "running",
+              ),
+              Stream.runHead,
+            );
+          expect(Option.isSome(promoted)).toBe(true);
+        }
+      }
 
       // Its run there ends with its own reply, and the parent wakes for it.
       const wakes = (
         seen: ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>,
       ) => seen.filter((offer) => offer.threadId === parentThreadId).length;
       const wokenBefore = wakes(yield* SubscriptionRef.get(offers));
-      yield* Ref.set(thread.laterReply, "The slow suite passes too.");
+      yield* Ref.set(
+        row.first === "finished" ? thread.laterReply : thread.queuedReply,
+        "The slow suite passes too.",
+      );
       yield* Deferred.succeed(thread.laterFinished, undefined);
       expect(yield* taskResult(a, followUp.taskId!)).toMatchObject({
         status: "completed",
