@@ -6,6 +6,9 @@ use chrono::DateTime;
 type Row = Map<String, Value>;
 const DAY: i64 = 86_400_000;
 const PAGE: usize = 10;
+// Release the projection writer between large bodies. This target is
+// deliberately below the hard transaction budget for indexes and pins.
+const PAGE_BYTES: usize = 1024 * 1024;
 const MIN_BYTES: usize = 4096;
 const TABLES: &[&str] = &[
     THREADS,
@@ -427,6 +430,7 @@ async fn compact_page(
     tx: &mut Transaction,
     c: &ApplicationCatalog,
     now: i64,
+    limit: usize,
 ) -> Result<Option<Value>> {
     let end = location(c, &format!("compact/{now:016x}0"));
     let Some((key, bytes)) = tx.scan(&location(c, "compact/"), &end, 1).await?.pop() else {
@@ -479,12 +483,17 @@ async fn compact_page(
         return Err(Error::IncompatibleStore);
     }
     start.push(0);
-    let rows = tx.scan(&start, &end, PAGE).await?;
-    let scanned = rows.len();
+    let rows = tx.scan(&start, &end, limit).await?;
+    let fetched = rows.len();
+    let mut scanned = 0;
     let mut expired = 0;
     let mut removed = 0;
     let mut last = None;
     for (body, value) in rows {
+        if scanned > 0 && tx.checkpoint_bytes() >= PAGE_BYTES {
+            break;
+        }
+        scanned += 1;
         let item_id: String = decode(&value)?;
         let row = read_row(tx, c, ITEMS, &[text_cell(&item_id)])
             .await?
@@ -504,7 +513,7 @@ async fn compact_page(
             expired += usize::from(saved > 0);
         }
     }
-    if scanned == PAGE {
+    if scanned == limit || scanned < fetched {
         tx.put(key, encode(&(id, last))?).await?;
     } else {
         tx.delete(key).await?;
@@ -517,6 +526,19 @@ async fn compact_page(
 pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
     session.transaction.require_write()?;
     read_index::ensure_ready(session).await?;
+    // A very large individual row may fit alone but overflow after a
+    // smaller one. Roll back all index and cursor changes before retrying.
+    let before = session.transaction.checkpoint();
+    match page_with_limit(session, now, PAGE).await {
+        Err(Error::ResourceLimit(_)) => {
+            session.transaction.restore(&before);
+            page_with_limit(session, now, 1).await
+        }
+        result => result,
+    }
+}
+
+async fn page_with_limit(session: &mut Session, now: i64, limit: usize) -> Result<Value> {
     let tx = &mut session.transaction;
     let c = &session.catalog;
     let state_key = location(c, "cursor");
@@ -540,7 +562,9 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
             start.extend_from_slice(after.as_bytes());
             start.push(0);
         }
-        let rows = tx.scan(&start, &prefix_end(&prefix), PAGE).await?;
+        let (rows, truncated) = tx
+            .scan_page(&start, &prefix_end(&prefix), limit, PAGE_BYTES)
+            .await?;
         let scanned = rows.len();
         for (key, bytes) in rows {
             let row = decode_row(c, table(c, name)?, &key, &bytes)?;
@@ -550,7 +574,7 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
                     .map_err(|_| Error::IncompatibleStore)?,
             );
         }
-        if scanned < PAGE {
+        if !truncated && scanned < limit {
             cursor.table += 1;
             cursor.after = None;
         }
@@ -562,16 +586,21 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
         return Ok(json!({"more":false,"scanned":0,"expired":0,"removed_bytes":0}));
     }
     let woke = wake_one(tx, c).await?;
-    if let Some(result) = compact_page(tx, c, now).await? {
+    if let Some(result) = compact_page(tx, c, now, limit).await? {
         return Ok(result);
     }
     let start = location(c, "due/");
     let end = location(c, &format!("due/{now:016x}0"));
-    let rows = tx.scan(&start, &end, PAGE).await?;
-    let scanned = rows.len();
+    let rows = tx.scan(&start, &end, limit).await?;
+    let fetched = rows.len();
+    let mut scanned = 0;
     let mut expired = 0;
     let mut removed = 0;
     for (key, bytes) in rows {
+        if scanned > 0 && tx.checkpoint_bytes() >= PAGE_BYTES {
+            break;
+        }
+        scanned += 1;
         let (id, due): (String, i64) = decode(&bytes)?;
         if key != due_key(c, &id, due) || due > now {
             return Err(Error::IncompatibleStore);
@@ -595,6 +624,6 @@ pub(crate) async fn page(session: &mut Session, now: i64) -> Result<Value> {
         expired += usize::from(saved > 0);
     }
     Ok(
-        json!({"more":woke || scanned==PAGE,"scanned":scanned,"expired":expired,"removed_bytes":removed}),
+        json!({"more":woke || scanned==limit || scanned<fetched,"scanned":scanned,"expired":expired,"removed_bytes":removed}),
     )
 }

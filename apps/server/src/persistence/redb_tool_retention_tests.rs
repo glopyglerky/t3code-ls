@@ -478,3 +478,97 @@ async fn tool_retention_resumes_a_partial_page_and_rechecks_a_replaced_marker() 
     assert_eq!(item(&mut app, "late").await["output"], "x".repeat(8192));
     assert_eq!(step(&mut app, due, true).await["more"], false);
 }
+
+// Historical databases predate the ingestion cap. Each row fits an OMDB
+// transaction, but this group cannot be read in one observation budget.
+#[tokio::test]
+async fn tool_retention_backfills_and_expires_large_pages_without_skipping_rows() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("thread").await.unwrap();
+    apply(
+        &mut app,
+        "thread",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    app.commit("thread").await.unwrap();
+    for n in 1..=9 {
+        let mut value = command(&format!("large{n}"), "thread", n);
+        value["output"] = json!("x".repeat(2 * 1024 * 1024));
+        app.begin("one").await.unwrap();
+        apply(&mut app, "one", event("turn-item.updated", "thread", value))
+            .await
+            .unwrap();
+        app.commit("one").await.unwrap();
+    }
+    assert_eq!(pass(&mut app, now()).await, 0);
+    let due = now() + 30 * DAY;
+    let rolled_back = step(&mut app, due, false).await;
+    assert_eq!(rolled_back["expired"], 1);
+    assert_eq!(rolled_back["more"], true);
+    let first = step(&mut app, due, true).await;
+    assert_eq!(first, rolled_back);
+    drop(app);
+    drop(store);
+    let store = fixture.connect().await;
+    let mut app = ApplicationTransactions::new(store);
+    assert_eq!(pass(&mut app, due).await, 8);
+    assert_eq!(pass(&mut app, due).await, 0);
+    for n in 1..=9 {
+        let mut expected = command(&format!("large{n}"), "thread", n);
+        expected["output"] = json!("[Tool output expired]");
+        expected["outputExpired"] = json!(true);
+        assert_eq!(item(&mut app, &format!("large{n}")).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn tool_retention_resumes_a_short_compaction_page_cut_by_bytes() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for n in 1..=5 {
+        let mut value = command(&format!("step{n}"), "thread", n);
+        if n == 4 {
+            value["type"] = json!("compaction");
+            value.as_object_mut().unwrap().remove("output");
+        } else if n == 1 {
+            value["output"] = json!("x".repeat(1024 * 1024));
+        }
+        apply(
+            &mut app,
+            "seed",
+            event("turn-item.updated", "thread", value),
+        )
+        .await
+        .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now()).await, 0);
+    let due = now() + 2 * DAY;
+    let first = step(&mut app, due, false).await;
+    assert_eq!(first["scanned"], 1);
+    assert_eq!(first["expired"], 1);
+    assert_eq!(first["more"], true);
+    assert_eq!(step(&mut app, due, true).await, first);
+    drop(app);
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(pass(&mut app, due).await, 2);
+    assert_eq!(pass(&mut app, due).await, 0);
+    assert_eq!(item(&mut app, "step5").await, command("step5", "thread", 5));
+}

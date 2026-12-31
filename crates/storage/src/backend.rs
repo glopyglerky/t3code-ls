@@ -1553,14 +1553,40 @@ impl TransactionSnapshot {
         }
     }
 
-    fn scan(&self, start: &[u8], end: &[u8], limit: usize) -> Result<Vec<Pair>> {
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+        page_bytes: usize,
+    ) -> Result<(Vec<Pair>, bool)> {
         match self {
             Self::Omdb(snapshot) => {
                 let table = snapshot.open_table(TABLE).map_err(storage_error)?;
-                scan_table(&table, start, end, limit)
+                scan_table_page(&table, start, end, limit, page_bytes)
             }
             #[cfg(feature = "ordered-engine-fixture")]
-            Self::Comparison(snapshot) => snapshot.scan(start, end, limit).map_err(Error::from),
+            Self::Comparison(snapshot) => {
+                // The benchmark adapter only exposes owned pages. Let
+                // retention retry a single row on its hard byte ceiling.
+                let mut rows = match snapshot.scan(start, end, limit) {
+                    Err(comparison::Error::BudgetExceeded) if page_bytes != usize::MAX => {
+                        return Err(Error::ResourceLimit(ResourceLimit::ScanBytes));
+                    }
+                    result => result?,
+                };
+                if page_bytes != usize::MAX {
+                    let mut total = 0;
+                    for (i, (key, value)) in rows.iter().enumerate() {
+                        total += key.len() + value.len();
+                        if i > 0 && total > page_bytes {
+                            rows.truncate(i);
+                            return Ok((rows, true));
+                        }
+                    }
+                }
+                Ok((rows, false))
+            }
         }
     }
 
@@ -1893,8 +1919,23 @@ impl Transaction {
         end: &[u8],
         limit: usize,
     ) -> Result<Vec<Pair>> {
+        self.scan_page(start, end, limit, usize::MAX)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    /// Stop before copying another value when the page would exceed the
+    /// target. Permit one large record for progress within the hard limits.
+    /// The boolean means that a short page still needs a continuation.
+    pub(crate) async fn scan_page(
+        &mut self,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+        page_bytes: usize,
+    ) -> Result<(Vec<Pair>, bool)> {
         self.ensure_active()?;
-        if start >= end || limit == 0 {
+        if start >= end || limit == 0 || page_bytes == 0 {
             return Err(Error::Invalid("invalid database scan".into()));
         }
         let pending = self.writes.range(start.to_vec()..end.to_vec()).count();
@@ -1904,8 +1945,11 @@ impl Transaction {
         let owned_start = start.to_vec();
         let owned_end = end.to_vec();
         let snapshot = self.snapshot.clone();
-        let rows = tokio::task::spawn_blocking(move || {
-            snapshot.scan(&owned_start, &owned_end, fetch_limit)
+        // An overlay could delete an entire short prefix. In that case
+        // keep normal merge semantics and let the caller retry fewer rows.
+        let target = if pending == 0 { page_bytes } else { usize::MAX };
+        let (rows, truncated) = tokio::task::spawn_blocking(move || {
+            snapshot.scan(&owned_start, &owned_end, fetch_limit, target)
         })
         .await
         .map_err(worker_error)??;
@@ -1913,7 +1957,7 @@ impl Transaction {
             // No overlay is possible: require_write rejects every mutation.
             // scan_table still bounds this page's bytes and requested row count.
             debug_assert!(self.writes.is_empty());
-            return Ok(rows);
+            return Ok((rows, truncated));
         }
         let observed_bytes = rows.iter().fold(
             start.len().saturating_add(end.len()),
@@ -1923,7 +1967,9 @@ impl Transaction {
         self.ranges.push(ObservedRange {
             start: start.to_vec(),
             end: end.to_vec(),
-            limit: fetch_limit,
+            // Validate precisely the observed prefix. A short page at
+            // EOF must still detect an insertion up to the original limit.
+            limit: if truncated { rows.len() } else { fetch_limit },
             rows: rows.clone(),
         });
         let mut merged: BTreeMap<_, _> = rows.into_iter().collect();
@@ -1937,7 +1983,7 @@ impl Transaction {
                 }
             }
         }
-        Ok(merged.into_iter().take(limit).collect())
+        Ok((merged.into_iter().take(limit).collect(), truncated))
     }
 
     pub(crate) async fn commit(self) -> Result<()> {
@@ -2428,6 +2474,16 @@ fn scan_table(
     end: &[u8],
     limit: usize,
 ) -> Result<Vec<Pair>> {
+    scan_table_page(table, start, end, limit, usize::MAX).map(|(rows, _)| rows)
+}
+
+fn scan_table_page(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    start: &[u8],
+    end: &[u8],
+    limit: usize,
+    page_bytes: usize,
+) -> Result<(Vec<Pair>, bool)> {
     let mut bytes = 0usize;
     let mut rows = Vec::new();
     for row in table.range(start..end).map_err(storage_error)?.take(limit) {
@@ -2435,12 +2491,15 @@ fn scan_table(
         bytes = bytes
             .saturating_add(key.value().len())
             .saturating_add(value.value().len());
+        if !rows.is_empty() && bytes > page_bytes {
+            return Ok((rows, true));
+        }
         if bytes > MAX_BATCH_BYTES {
             return Err(Error::ResourceLimit(ResourceLimit::ScanBytes));
         }
         rows.push((key.value().to_vec(), value.value().to_vec()));
     }
-    Ok(rows)
+    Ok((rows, false))
 }
 
 fn commit_error(error: redb::CommitError) -> Error {
@@ -2877,6 +2936,82 @@ mod tests {
             [(second, b"buffered".to_vec())]
         );
         buffered.rollback().await.unwrap();
+    }
+
+    #[cfg(feature = "ordered-engine-fixture")]
+    #[tokio::test]
+    async fn byte_pages_match_across_ordered_fixtures() {
+        for engine in [comparison::Engine::DirectRedb, comparison::Engine::Fjall] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = comparison::Database::open(engine, &dir.path().join("data")).unwrap();
+            db.write(|tx| {
+                tx.put(b"a", b"first")?;
+                tx.put(b"b", b"second")
+            })
+            .unwrap();
+            let mut tx = Transaction::comparison_read_only(db.snapshot().unwrap());
+            let (first, cut) = tx.scan_page(b"a", b"c", 10, 1).await.unwrap();
+            assert_eq!(first, [(b"a".to_vec(), b"first".to_vec())]);
+            assert!(cut);
+            assert_eq!(tx.scan(b"a", b"c", 10).await.unwrap().len(), 2);
+            let (last, cut) = tx.scan_page(b"b", b"c", 10, 1).await.unwrap();
+            assert_eq!(last, [(b"b".to_vec(), b"second".to_vec())]);
+            assert!(!cut);
+        }
+    }
+
+    #[tokio::test]
+    async fn byte_pages_protect_the_observed_prefix_and_true_end_of_range() {
+        let fixture = TestFixture::start().await;
+        let store = fixture.initialize().await;
+        let peer = fixture.connect().await;
+        let start = store_key("test/pages/");
+        let end = store_key("test/pages0");
+        let first = store_key("test/pages/a");
+        let second = store_key("test/pages/b");
+        let third = store_key("test/pages/c");
+        let mark = store_key("test/result");
+        let mut seed = store.db.begin().await.unwrap();
+        seed.put(first.clone(), vec![1; 8]).await.unwrap();
+        seed.put(second.clone(), vec![2; 8]).await.unwrap();
+        seed.commit().await.unwrap();
+
+        // A first item larger than the target must make progress. A
+        // mutation after the prefix cannot invalidate that decision.
+        let mut page = store.db.begin().await.unwrap();
+        let (rows, cut) = page.scan_page(&start, &end, 10, 1).await.unwrap();
+        assert!(cut);
+        assert_eq!(rows, [(first.clone(), vec![1; 8])]);
+        let mut other = peer.db.begin().await.unwrap();
+        other.put(second.clone(), vec![3]).await.unwrap();
+        other.commit().await.unwrap();
+        page.put(mark.clone(), vec![1]).await.unwrap();
+        page.commit().await.unwrap();
+
+        for full in [false, true] {
+            let mut page = store.db.begin().await.unwrap();
+            let budget = if full { 4096 } else { first.len() + 8 };
+            let (rows, cut) = page.scan_page(&start, &end, 10, budget).await.unwrap();
+            assert_eq!(cut, !full);
+            assert_eq!(rows.len(), if full { 2 } else { 1 });
+            let mut other = peer.db.begin().await.unwrap();
+            let key = if full { &third } else { &first };
+            other.put(key.clone(), vec![4; 8]).await.unwrap();
+            other.commit().await.unwrap();
+            page.put(mark.clone(), vec![2]).await.unwrap();
+            assert!(matches!(
+                page.commit().await,
+                Err(Error::TransactionConflict)
+            ));
+        }
+        assert_eq!(store.db.read(&mark).await.unwrap(), Some(vec![1]));
+
+        let mut overlay = store.db.begin().await.unwrap();
+        overlay.delete(first).await.unwrap();
+        let (rows, cut) = overlay.scan_page(&start, &end, 10, 1).await.unwrap();
+        assert!(!cut);
+        assert_eq!(rows, [(second, vec![3]), (third, vec![4; 8])]);
+        overlay.rollback().await.unwrap();
     }
 
     #[tokio::test]
