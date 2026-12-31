@@ -309,3 +309,79 @@ describe("compact bounded snapshots", () => {
     expect(boundedSnapshotProjection(decodedCompact)).toEqual(decodedFull.projection);
   });
 });
+
+describe("exact immutable replay byte accounting", () => {
+  it("reuses a shared immutable replay object without counting it only once", () => {
+    let serializations = 0;
+    const value = Object.freeze({
+      payload: {
+        toJSON() {
+          serializations++;
+          return { text: "𐀀\n\u0000\ud800" };
+        },
+      },
+    });
+    const expected = Buffer.byteLength(JSON.stringify(value));
+    serializations = 0;
+    expect(threadReplayEncodedBytes([value, value, value])).toBe(expected * 3);
+    expect(serializations).toBe(1);
+    expect(threadReplayEncodedBytes([value], expected - 1)).toBeGreaterThan(expected - 1);
+    expect(serializations).toBe(1);
+  });
+
+  it("matches JSON bytes for protocol strings, dates, arrays and primitive roots", () => {
+    const values: ReadonlyArray<unknown> = [
+      { text: 'quotes" backslash\\ control\u0001 lone\ud800 astral𐀀' },
+      { at: NOW, nested: [undefined, null, true, 1e30, { escaped: "\n\t" }] },
+      null,
+      undefined,
+      "plain",
+      10,
+      false,
+    ];
+    expect(threadReplayEncodedBytes(values)).toBe(
+      values.reduce<number>(
+        (sum, value) => sum + Buffer.byteLength(JSON.stringify(value) ?? "", "utf8"),
+        0,
+      ),
+    );
+  });
+
+  it("stops sizing after the exact replay limit has been exceeded", () => {
+    let touched = false;
+    const later = {
+      toJSON() {
+        touched = true;
+        return "must not be sized";
+      },
+    };
+    expect(threadReplayEncodedBytes([{ text: "long enough" }, later], 1)).toBeGreaterThan(1);
+    expect(touched).toBe(false);
+  });
+});
+
+it("sizes subscriber frames exactly across sequence lengths, key orders and typed payloads", () => {
+  const event = Object.freeze({
+    payload: { bytes: new Uint8Array([0, 128, 255]), text: "\ud800𐀀\n" },
+  });
+  for (const sequence of [0, -0, 9, 10, -1, 100, 1e30, Number.MAX_SAFE_INTEGER, Infinity]) {
+    for (const frame of [
+      { kind: "event", sequence, event },
+      { event, sequence, kind: "event" },
+      { kind: "event", sequence, event, additionalHeader: "preserve its bytes" },
+    ]) {
+      expect(threadReplayEncodedBytes([frame])).toBe(Buffer.byteLength(JSON.stringify(frame)));
+    }
+  }
+});
+
+it("keeps custom serializer key context instead of reusing a root size for a nested event", () => {
+  const event = Object.freeze({
+    toJSON(key: string) {
+      return { key };
+    },
+  });
+  threadReplayEncodedBytes([event]);
+  const frame = Object.freeze({ kind: "event", sequence: 10, event });
+  expect(threadReplayEncodedBytes([frame])).toBe(Buffer.byteLength(JSON.stringify(frame)));
+});
