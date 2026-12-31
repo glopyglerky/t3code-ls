@@ -5,6 +5,32 @@ revision recorded in `database.lock.json` and `Cargo.lock`.
 The 5.0.1 candidate keeps the `redb` Cargo package name. CI checks the exact
 fork identity. A helper cannot serve a generation sealed by another revision.
 
+### Verify a SQLite recovery copy before cutover
+
+Build the storage package's `sqlite-preflight` example using the pinned compiler.
+Run `node tools/verify-sqlite-preflight.mjs "$VALIDATOR"` with the absolute path
+of the built example. The check uses a disposable WAL database, a same-size edit
+and malformed streams. Then run the following on independent recovery copies.
+
+```sh
+umask 077
+node tools/sqlite-preflight.mjs "$VALIDATOR" "$RECOVERY_COPY" --tables > "$PRIVATE_REPORT"
+```
+
+Wait for a successful exit. The optional report binds the stream summary to a
+list of tables ordered by SQLite binary name. Match the SHA-256 of the exact
+UTF-8 table name against `name_sha256`. Compare `definition_sha256` (the table
+record including its count), `rows_sha256` (ordered rows), `row_count`,
+`row_bytes` and `largest_row_bytes`. Row sizes include canonical framing and
+newlines. They measure transfer cost. Measure allocated blocks separately.
+Keep the report private since digests can reveal equality across backups.
+
+A schema change can legitimately affect the header or migration ledger. Account
+for each changed table, check indexes and triggers separately, and verify actual
+reads and restart before activation. Preflight includes stored search shadows.
+It never emits an installable archive or changes import limits. Omitting
+`--tables` preserves the original summary format.
+
 ### Offline upgrade from the previous 4.5.0 pin
 
 Stop the application and its helpers. Use the 5.0.1 helper with

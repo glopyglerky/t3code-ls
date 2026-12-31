@@ -4,9 +4,10 @@ import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { sqlitePreflightLines } from "../apps/server/src/persistence/sqliteExport.mjs";
 
-const [validator, source] = process.argv.slice(2);
-if (!validator || !source) throw new Error("Expected validator and recovery copy");
-const child = spawn(validator, [], { stdio: ["pipe", "inherit", "inherit"] });
+const [validator, source, ...options] = process.argv.slice(2);
+if (!validator || !source || (options.length && (options.length !== 1 || options[0] !== "--tables")))
+  throw new Error("Expected validator, recovery copy and optional --tables");
+const child = spawn(validator, options, { stdio: ["pipe", "inherit", "inherit"] });
 const exit = new Promise((resolve, reject) => {
   child.once("error", reject);
   child.once("close", (code) => (code === 0 ? resolve() : reject(new Error("Validation failed"))));

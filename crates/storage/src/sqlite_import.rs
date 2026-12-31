@@ -618,23 +618,58 @@ pub(crate) fn validate_reader<R: BufRead>(
     limits: ImportLimits,
     on_line: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<ExportSummary> {
-    validate_stream(reader, limits.validate()?, Purpose::Import, on_line)
+    validate_stream(reader, limits.validate()?, Purpose::Import, None, on_line)
 }
 
 /// Check a bounded offline stream without writing an archive, starting a
 /// transaction, expanding postings or raising the application import limits.
 pub fn validate_sqlite_preflight(reader: impl BufRead) -> Result<ExportSummary> {
+    preflight(reader, None)
+}
+
+/// Counters for canonical row records, including their terminating newlines.
+/// The report contains neither table names nor values. Treat digests as private.
+/// It is diagnostic evidence only, never a receipt authorizing activation.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PreflightTable {
+    pub name_sha256: String,
+    pub definition_sha256: String,
+    pub rows_sha256: String,
+    pub row_count: u64,
+    pub row_bytes: u64,
+    pub largest_row_bytes: u64,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PreflightReport {
+    pub summary: ExportSummary,
+    pub tables: Vec<PreflightTable>,
+}
+
+/// Compare independently streamed recovery copies without staging a second
+/// export. Return nothing until every table, checksum and EOF is verified.
+pub fn inspect_sqlite_preflight(reader: impl BufRead) -> Result<PreflightReport> {
+    let mut tables = Vec::new();
+    let summary = preflight(reader, Some(&mut tables))?;
+    Ok(PreflightReport { summary, tables })
+}
+
+fn preflight(
+    reader: impl BufRead,
+    audit: Option<&mut Vec<PreflightTable>>,
+) -> Result<ExportSummary> {
     let limits = ImportLimits {
         max_bytes: 32 * 1024 * 1024 * 1024,
         ..ImportLimits::default()
     };
-    validate_stream(reader, limits, Purpose::Preflight, |_| Ok(()))
+    validate_stream(reader, limits, Purpose::Preflight, audit, |_| Ok(()))
 }
 
 fn validate_stream<R: BufRead>(
     mut reader: R,
     limits: ImportLimits,
     purpose: Purpose,
+    mut audit: Option<&mut Vec<PreflightTable>>,
     mut on_line: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<ExportSummary> {
     let mut export_hash = Sha256::new();
@@ -656,8 +691,11 @@ fn validate_stream<R: BufRead>(
     let mut search_survivors = 0u64;
     let mut previous_document: Option<i64> = None;
     let mut previous_survivor: Option<(String, i64, u64)> = None;
+    // Keep two bounded scratch buffers across rows. Neither escapes the callback.
+    let mut line = Vec::new();
+    let mut encoded = Vec::new();
     loop {
-        let mut line = Vec::new();
+        line.clear();
         let count = reader
             .by_ref()
             .take((limits.max_line_bytes + 1) as u64)
@@ -680,7 +718,8 @@ fn validate_stream<R: BufRead>(
             Error::Invalid("SQLite export: malformed JSON or duplicate object key".into())
         })?;
         let value = unique.0;
-        let mut encoded = Vec::with_capacity(line.len());
+        encoded.clear();
+        encoded.reserve(line.len());
         canonical(&value, &mut encoded);
         encoded.push(b'\n');
         if encoded != line {
@@ -705,6 +744,16 @@ fn validate_stream<R: BufRead>(
                     }
                     if tables.len() >= limits.max_tables {
                         return invalid("table limit exceeded");
+                    }
+                    if let Some(report) = audit.as_deref_mut() {
+                        report.push(PreflightTable {
+                            name_sha256: hash(table.name.as_bytes()),
+                            definition_sha256: hash(&line),
+                            rows_sha256: String::new(),
+                            row_count: table.expected_rows,
+                            row_bytes: 0,
+                            largest_row_bytes: 0,
+                        });
                     }
                     current = Some(table);
                 }
@@ -764,6 +813,12 @@ fn validate_stream<R: BufRead>(
                     rows += 1;
                     if rows > limits.max_rows {
                         return invalid("row limit exceeded");
+                    }
+                    if let Some(report) = audit.as_deref_mut() {
+                        let row = report.last_mut().ok_or(Error::IncompatibleStore)?;
+                        // Every row is already charged to the bounded stream.
+                        row.row_bytes += count as u64;
+                        row.largest_row_bytes = row.largest_row_bytes.max(count as u64);
                     }
                     table.hash.update(&line);
                 }
@@ -891,6 +946,14 @@ fn validate_stream<R: BufRead>(
     let Some(export_sha256) = manifest else {
         return invalid("final manifest is missing");
     };
+    if let Some(report) = audit {
+        if report.len() != tables.len() {
+            return Err(Error::IncompatibleStore);
+        }
+        for (record, table) in report.iter_mut().zip(&tables) {
+            record.rows_sha256 = string(table, "sha256")?.to_owned();
+        }
+    }
     Ok(ExportSummary {
         export_sha256,
         file_sha256: hex(&file_hash.finalize()),
@@ -1434,6 +1497,28 @@ mod tests {
             bytes
         };
         let bytes = encode(&records);
+        let report = inspect_sqlite_preflight(bytes.as_slice()).unwrap();
+        assert_eq!(
+            report.summary,
+            validate_sqlite_preflight(bytes.as_slice()).unwrap()
+        );
+        assert_eq!(
+            report.tables,
+            vec![PreflightTable {
+                name_sha256: hash(b"records"),
+                definition_sha256: hash(&line(&records[1])),
+                rows_sha256: hash(&line(&records[2])),
+                row_count: 1,
+                row_bytes: line(&records[2]).len() as u64,
+                largest_row_bytes: line(&records[2]).len() as u64,
+            }]
+        );
+        assert!(!serde_json::to_string(&report).unwrap().contains("records"));
+        assert!(inspect_sqlite_preflight(original.as_slice()).is_err());
+        assert!(inspect_sqlite_preflight(&bytes[..bytes.len() - 1]).is_err());
+        let mut extra = bytes.clone();
+        extra.extend_from_slice(b"{}\n");
+        assert!(inspect_sqlite_preflight(extra.as_slice()).is_err());
         assert_eq!(
             validate_sqlite_preflight(bytes.as_slice())
                 .unwrap()
