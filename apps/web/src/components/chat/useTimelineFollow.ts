@@ -66,6 +66,7 @@ function createVisitScrollState(
     // thread switches. LegendList fires scroll events with isAtEnd=false while
     // initialScrollAtEnd is settling; hiding is always immediate.
     showScrollDebouncer: new Debouncer(() => showScrollToBottom(visit), { wait: 150 }),
+    reportedOffset: undefined as number | undefined,
     positionedAnchor: null as MessageId | null,
     settledAnchor: null as MessageId | null,
     releaseAnchorScrollHold: null as (() => void) | null,
@@ -155,6 +156,7 @@ interface TimelineFollowInput {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly timelineAnchorMessageId: MessageId | null;
   readonly setTimelineAnchor: Dispatch<SetStateAction<TimelineAnchor>>;
+  readonly liveFollowPaused?: boolean;
 }
 
 /**
@@ -177,6 +179,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
+    liveFollowPaused = false,
   } = input;
   const [visitState, setVisit] = useState<TimelineFollowVisit>({
     threadKey: activeThreadKey,
@@ -210,6 +213,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   const readFollow = () => followStore.read(visit);
   // Async settles outlive their render; this reads the visit shown now.
   const readCurrentFollow = useStableCallback(readFollow);
+  const readCurrentVisit = useStableCallback(() => visit);
   const isTimelineAtLogicalEnd = () => {
     const current = readFollow();
     return (
@@ -313,7 +317,9 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     // list lands short of the real end.
     requestAnimationFrame(() => {
       const list = legendListRef.current;
-      if (!list) return;
+      const isCancelled = () =>
+        readCurrentVisit() !== visit || readCurrentFollow().mode !== "following";
+      if (!list || isCancelled()) return;
       void Promise.resolve(
         list.scrollToEnd?.({
           animated: animated && !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -322,12 +328,23 @@ export function useTimelineFollow(input: TimelineFollowInput) {
         settleListScroll(
           list,
           measuredEndOffset,
-          () => readCurrentFollow().mode !== "following" || legendListRef.current !== list,
+          () => isCancelled() || legendListRef.current !== list,
         ),
       );
     });
   };
   const scrollToEndStable = useStableCallback(scrollToEnd);
+  // A list whose size changed under Find can pin itself back to the end
+  // without another scroll event. Retire the old debounce in the same visit.
+  const pausedVisit = useRef<TimelineFollowVisit | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume the viewport after Find closes only if the reader did not navigate away
+  useLayoutEffect(() => {
+    const resuming = pausedVisit.current === visit && !liveFollowPaused;
+    pausedVisit.current = liveFollowPaused ? visit : null;
+    if (resuming && timelineAnchorMessageId === null && readCurrentFollow().mode === "following") {
+      scrollToEndStable();
+    }
+  }, [liveFollowPaused, readCurrentFollow, scrollToEndStable, timelineAnchorMessageId, visit]);
   // The list does not follow footer layout, so the resting composer cannot scroll it. Growth
   // above the composer (a new notice) would cover the last rows instead.
   const followedInsetRef = useRef(composerTimelineInset);
@@ -469,20 +486,35 @@ export function useTimelineFollow(input: TimelineFollowInput) {
 
   const onIsAtEndChange = (isAtEnd: boolean) => {
     const scroll = visitScroll();
+    const offset = legendListRef.current?.getState().scroll;
+    const listMoved = offset !== scroll.reportedOffset;
+    scroll.reportedOffset = offset;
     if (!isAtEnd && readFollow().mode === "following") {
-      scroll.showScrollDebouncer.cancel();
-      setShowScrollToBottom(false);
+      // A paused list lets a growing reply leave the reader short of the end. Offer the way
+      // back without releasing follow, so closing Find resumes at the live end.
+      if (liveFollowPaused && timelineAnchorMessageId === null) {
+        // A moving list restarts the delay, so its own scroll to the end shows nothing on the
+        // way. Growth under a still list must not, or a steady stream would never show it.
+        if (
+          !showScrollToBottom &&
+          (listMoved || !scroll.showScrollDebouncer.store.state.isPending)
+        ) {
+          scroll.showScrollDebouncer.maybeExecute();
+        }
+      } else {
+        scroll.showScrollDebouncer.cancel();
+        setShowScrollToBottom(false);
+      }
       return;
     }
     const { before, after } = followStore.dispatch(visit, {
       type: isAtEnd ? "reachedEnd" : "leftEnd",
     });
-    if (after === before) return;
     if (after.mode === "following") {
-      setTimelineAnchor(releaseChatTimelineAnchor);
+      if (after !== before) setTimelineAnchor(releaseChatTimelineAnchor);
       scroll.showScrollDebouncer.cancel();
       setShowScrollToBottom(false);
-    } else {
+    } else if (after !== before) {
       scroll.showScrollDebouncer.maybeExecute();
     }
   };

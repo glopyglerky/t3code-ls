@@ -791,6 +791,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listOpenedOn = nextOpening.mounted ? nextOpening.identity : null;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  // A find jump is the reader's navigation only once it leaves the end: a match in the end
+  // band keeps following. The DOM is read because LegendList's scroll state lags a frame.
+  const releaseFollowAfterFindJump = () => {
+    const node = viewportRef.current?.scrollNode;
+    const leftEnd =
+      node !== undefined &&
+      resolveTimelineIsAtEnd({
+        contentLength: node.scrollHeight,
+        scroll: node.scrollTop,
+        scrollLength: node.clientHeight,
+      }) === false;
+    if (!leftEnd) return;
+    navigateTimeline();
+    onIsAtEndChange(false);
+  };
   const restoreReady = restoringThreadPosition && rows.length > 0;
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
@@ -1319,6 +1334,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     rowIndex: activeFindMatch ? rows.findIndex((row) => row.id === activeFindMatch.entryId) : -1,
     listRef,
     contentInsetEndAdjustment,
+    onJump: releaseFollowAfterFindJump,
   });
 
   // LegendList moves rows one commit late; per-row providers prevent thread context leaks.

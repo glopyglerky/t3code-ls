@@ -3,27 +3,72 @@ import type { PullRequestChangeBreakdown } from "@t3tools/contracts";
 export type ChangedFileKind = keyof NonNullable<PullRequestChangeBreakdown>;
 
 const GENERATED_FILES = new Set([
+  // Yarn's Plug'n'Play loader, rewritten with yarn.lock.
+  ".pnp.cjs",
+  ".pnp.js",
+  ".pnp.loader.mjs",
+  ".terraform.lock.hcl",
+  "buf.lock",
   "bun.lock",
   "bun.lockb",
   "cargo.lock",
+  "cartfile.resolved",
+  "chart.lock",
   "composer.lock",
+  "conan.lock",
   "deno.lock",
+  "devbox.lock",
+  "devenv.lock",
   "flake.lock",
   "gemfile.lock",
+  "gems.locked",
+  "generated-uniwind-default-theme-variables.json",
+  "generated-uniwind-theme-names.json",
+  "generated-uniwind-themes.css",
   "go.sum",
+  "go.work.sum",
   "gradle.lockfile",
+  "gradlew",
+  "gradlew.bat",
+  "lint-baseline.xml",
+  "mise.lock",
   "mix.lock",
+  "module.bazel.lock",
+  "mvnw",
+  "mvnw.cmd",
+  "next-env.d.ts",
   "npm-shrinkwrap.json",
   "package-lock.json",
+  "package.resolved",
+  "packages-lock.json",
   "packages.lock.json",
+  "paket.lock",
+  "pdm.lock",
   "pipfile.lock",
+  "pixi.lock",
   "pnpm-lock.yaml",
   "podfile.lock",
   "poetry.lock",
   "pubspec.lock",
+  "rebar.lock",
+  "renv.lock",
+  "shard.lock",
+  "stack.yaml.lock",
+  "symfony.lock",
+  "uniwind-types.d.ts",
   "uv.lock",
+  "verification-metadata.xml",
+  "worker-configuration.d.ts",
   "yarn.lock",
 ]);
+// Unity writes a `.meta` file beside every asset. Other tools use that suffix for files people edit.
+const UNITY_META_PATH = /(^|\/)(Assets|Packages)\/.+\.meta$/;
+// Yarn downloads itself and its plugins here, and writes the editor SDKs. `.yarn/patches` holds edits
+// people make.
+const YARN_DOWNLOAD_PATH = /(^|\/)\.yarn\/(?:(?:releases|plugins)\/.+\.[cm]?js|sdks\/.+)$/;
+const PYLOCK_NAME = /^pylock(?:\.[^.]+)?\.toml$/;
+// With gitBranchLockfile, pnpm writes e.g. pnpm-lock.fix!search.v2.yaml for fix/search.v2.
+const PNPM_BRANCH_LOCKFILE = /^pnpm-lock\..+\.yaml$/;
 const GENERATED_NAME =
   /(\.generated\.|\.gen\.|\.g\.dart$|\.pb\.go$|_pb2(_grpc)?\.py$|\.pb\.(cc|h)$|\.min\.(js|css)$|\.(js|css)\.map$)/;
 const GENERATED_DIRS = new Set(["__generated__", "_generated", "generated"]);

@@ -2,6 +2,7 @@ import {
   ClientSettingsSchema,
   type ClientSettingsPatch,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
@@ -35,7 +36,10 @@ interface ScopedSettingsEnvironment {
   readonly serverConfig: {
     readonly settings: ServerSettings;
     readonly environment?: {
-      readonly capabilities: { readonly deleteOldToolCalls?: boolean };
+      readonly capabilities: Pick<
+        ExecutionEnvironmentCapabilities,
+        "deleteOldToolCalls" | "projectSettingsOverrides"
+      >;
     };
   } | null;
 }

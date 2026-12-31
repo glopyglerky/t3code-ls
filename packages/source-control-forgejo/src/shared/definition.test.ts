@@ -171,3 +171,30 @@ describe("Forgejo change request host", () => {
     ).toBe("forge.example");
   });
 });
+
+describe("Forgejo repository links", () => {
+  const fromPage = (path: string, known = true) =>
+    definition.repositoryUrlFromPage?.(new URL(path), known);
+  it.each(["archive/main.tar.gz", "media/branch/a/p.png", "find/main", "rss", "atom"])(
+    "maps the %s page to its project on a root-mounted host",
+    (page) => {
+      expect(fromPage("https://codeberg.org/team/project/" + page)).toBe(
+        "https://codeberg.org/team/project",
+      );
+    },
+  );
+  it("does not take over nested group names, organization boards or clone URLs", () => {
+    expect(fromPage("https://example.test/team/project/archive/repo")).toBeNull();
+    expect(fromPage("https://codeberg.org/team/-/projects")).toBeNull();
+    expect(fromPage("https://codeberg.org/org/team/projects")).toBeNull();
+    expect(fromPage("https://codeberg.org/team/project/archive/repo.git")).toBeNull();
+    expect(fromPage("https://example.test/team/project", false)).toBeNull();
+    expect(fromPage("https://codeberg.org/team/project#readme")).toBe(
+      "https://codeberg.org/team/project",
+    );
+    expect(fromPage("https://codeberg.org/team/project?tab=readme")).toBe(
+      "https://codeberg.org/team/project",
+    );
+    expect(fromPage("https://example.test/team/project#readme", false)).toBeNull();
+  });
+});

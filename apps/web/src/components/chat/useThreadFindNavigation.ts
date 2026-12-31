@@ -39,9 +39,10 @@ function revealThreadFindMatch(
     readonly state: RevealState;
     readonly listRef: RefObject<LegendListRef | null>;
     readonly readInputs: () => RevealInputs;
+    readonly onJump: () => void;
   },
 ): void {
-  const { state, listRef, readInputs } = context;
+  const { state, listRef, readInputs, onJump } = context;
   const {
     matchKey,
     rowIndex,
@@ -116,6 +117,7 @@ function revealThreadFindMatch(
 
         state.positionedEntries = entries;
         state.settledMatch = matchKey;
+        onJump();
         revealAgain();
       });
   };
@@ -158,6 +160,7 @@ function revealThreadFindMatch(
   if (historyLoading) state.pagingPosition = { key: matchKey, entries, top: rect.top - delta };
   if (Math.abs(delta) >= 1 && typeof scroll === "number") {
     list?.scrollToOffset({ offset: scroll + delta, animated: false });
+    onJump();
     requestAnimationFrame(() => {
       if (!stillCurrent()) return;
       if (
@@ -182,6 +185,7 @@ export function useThreadFindNavigation({
   contentInsetEndAdjustment,
   listReady,
   historyControls,
+  onJump,
 }: {
   container: HTMLElement | null;
   query: string;
@@ -192,6 +196,7 @@ export function useThreadFindNavigation({
   listRef: RefObject<LegendListRef | null>;
   contentInsetEndAdjustment: number;
   listReady: boolean;
+  onJump: () => void;
   historyControls?:
     | {
         readonly hasMoreHistory: boolean;
@@ -271,7 +276,7 @@ export function useThreadFindNavigation({
     historyControls.onLoadEarlier(match.entryId);
   }, [entries, historyControls, listReady, match, matchKey, rowIndex]);
   const reveal = useEffectEvent((range: Range | null, inputs: RevealInputs) =>
-    revealThreadFindMatch(range, inputs, { state: stateRef.current, listRef, readInputs }),
+    revealThreadFindMatch(range, inputs, { state: stateRef.current, listRef, readInputs, onJump }),
   );
 
   useThreadFindHighlights({
