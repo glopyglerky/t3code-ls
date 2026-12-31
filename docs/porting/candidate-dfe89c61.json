@@ -1,0 +1,279 @@
+{
+  "detected": "dfe89c615c86f3acd2d8efa20fc1db98de7c43b0",
+  "integrated": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified": null,
+  "paths": [
+    {
+      "path": "tools/check-redb-storage-maintenance.mjs",
+      "commit": "0d075d382c18dad94afb6c067a19a70a9478c3ea",
+      "blob": "41f1999dca7854bce5a2be0e6b6c14f0074ced9e",
+      "status": "candidate-test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/cli/doctor.ts",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "1f1c13615bed977113ee7bf3eea17e29204a1da0",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/cli/doctor.ts",
+      "upstreamBlob": "e406136229c59d36785035b8e77c2b7467c4136a"
+    },
+    {
+      "path": "apps/server/src/persistence/DatabaseMaintenance.ts",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "a7d9b48e44be409ba9553855e490b00ef30d78a0",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/DatabaseMaintenance.ts",
+      "upstreamBlob": "e6e7116940fa7b1bb351e0fdf6a8d97001304ae7"
+    },
+    {
+      "path": "apps/server/src/persistence/NativeDatabaseMaintenance.ts",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "0c52f7d7055a2b0641d1a1805980f2f17780eac0",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/persistence/NativeDatabaseStorageBackend.test.ts",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "dae48ce435566b259d1345fefdf8d58814f3873b",
+      "status": "candidate-test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/persistence/NativeDatabaseStorageBackend.ts",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "e82fd44db7e712c8ca6ab3596d7c567abbe55ab9",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "docs/user/background-service.md",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "eb3c920442d48e0acc5c57962420bd70fdbe4645",
+      "status": "candidate-adaptation",
+      "upstreamPath": "docs/user/background-service.md",
+      "upstreamBlob": "31a35af15c4377d62c73a444ab5377a53351029c"
+    },
+    {
+      "path": "tools/check-redb-storage-maintenance.mjs",
+      "commit": "f4ccf46e3a15e2455b88cb13458d86402cc85ec3",
+      "blob": "aa11bfa5e6835e1f546ec8539faabbfd3fda572c",
+      "status": "candidate-test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/persistence/redb_projection_commit.rs",
+      "commit": "6eb2f6cdc7529885b703cf56eb7fdacd3b5bf027",
+      "blob": "2dbeb8d9f33329c34b59bd71ba443bb788a1416b",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention.rs",
+      "commit": "6eb2f6cdc7529885b703cf56eb7fdacd3b5bf027",
+      "blob": "4704d1d684c8815d3865e50f02f9d4a7d27ec153",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention_tests.rs",
+      "commit": "6eb2f6cdc7529885b703cf56eb7fdacd3b5bf027",
+      "blob": "ac07bddf44fb447d3dd5c7e5a7b13675836ae9b2",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention.rs",
+      "commit": "84fcca4be97dcd1548b67d0264327c27484bbac6",
+      "blob": "022fba523d304ff6caca1bcb76de98a10412ea10",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention_tests.rs",
+      "commit": "84fcca4be97dcd1548b67d0264327c27484bbac6",
+      "blob": "10d0874dc933e9fc30bb303f1ac18209c77a1b74",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "apps/server/src/persistence/DatabaseStorage.test.ts",
+      "commit": "4436ca9432ec930153ef55416e3049c1232f96ae",
+      "blob": "64ec18b6e2386f4398de92a8acb9d0fafe57cd02",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/persistence/DatabaseStorage.test.ts",
+      "upstreamBlob": "43f33cc178e97d97e64e612ff5526eb222acf2d7"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts",
+      "commit": "ef97d623feb37a88458c498ca5d1897df328cf36",
+      "blob": "6df5e3d72c74598d63972ed26947e2a2904d6c32",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts",
+      "upstreamBlob": "3200c262c30fe0a6676b12d95d07520613ecc416"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/toolOutputImageBytes.test.ts",
+      "commit": "ef97d623feb37a88458c498ca5d1897df328cf36",
+      "blob": "ca3a15f4a9f82a66aa7dd25267647b05cd165758",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/toolOutputImageBytes.test.ts",
+      "upstreamBlob": "25c0eaefa8f98154c075f954f2849d3ec77c01db"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/toolOutputImageBytes.ts",
+      "commit": "ef97d623feb37a88458c498ca5d1897df328cf36",
+      "blob": "260ce0c96be89b232f0115c35cb3c03b9fdecd1d",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/toolOutputImageBytes.ts",
+      "upstreamBlob": "fce74d771a8ee57dd8a1ad8516f4ea0dbb06def8"
+    },
+    {
+      "path": "packages/shared/src/filePreview.test.ts",
+      "commit": "ef97d623feb37a88458c498ca5d1897df328cf36",
+      "blob": "1856a005971e6db46254d098d4fbd29aace9d5b5",
+      "status": "candidate-test",
+      "upstreamPath": "packages/shared/src/filePreview.test.ts",
+      "upstreamBlob": "a879d02377f4ccf4791176f346c78486ab5c8cd3"
+    },
+    {
+      "path": "packages/shared/src/mediaPreview.ts",
+      "commit": "ef97d623feb37a88458c498ca5d1897df328cf36",
+      "blob": "32809c36a287ca0ee3bed2d518c6f67a798a615c",
+      "status": "candidate-source",
+      "upstreamPath": "packages/shared/src/mediaPreview.ts",
+      "upstreamBlob": "32809c36a287ca0ee3bed2d518c6f67a798a615c"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention.rs",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "e9c27c6fdd1b5538165521339980f65ad16ee26b",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention_tests.rs",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "e8395a2f664306a278c3d4b0dba378c1cc0feede",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "crates/storage/src/backend.rs",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "fe3d58ac6304b481bc71c82fb401bd475ae0059e",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "docs/operations/omdb-storage-qualification.md",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "31a823822b2b311192ef50c41acd002ff534aafb",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/cloud/servicePreflight.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "ab44c0c06d29e6f7f095346ef4d96a80434293d6",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/cloud/servicePreflight.ts",
+      "upstreamBlob": "741b60b284518ba489a1d834171da94d50ccaccd"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations.test.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "3994564c9b375f10d075f4066d9f47f0f61f63fd",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/persistence/Migrations.test.ts",
+      "upstreamBlob": "7794539430a9009c126d1338a090b1c354b5d3d3"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "a33764dd448f91de5edb600dd9b12aaddb1a7547",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/Migrations.ts",
+      "upstreamBlob": "657919798060c863b31f26416a747619348350ca"
+    },
+    {
+      "path": "apps/server/src/persistence/databaseMigrationHead.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "551833068874f85cd7ec8fa22f0b26f4a2b23bba",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/databaseMigrationHead.ts",
+      "upstreamBlob": "b7f64e0431883860384be1ba4e14504a0b53d216"
+    },
+    {
+      "path": "apps/server/src/persistence/migrateSqliteToOmdb.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "ca3ae49fc7b861d5b45aed7e4d5c61740b5f0ca2",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/Migrations.ts",
+      "upstreamBlob": "657919798060c863b31f26416a747619348350ca"
+    },
+    {
+      "path": "apps/server/src/persistence/omdb-schema.json",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "037800ac8b461825eefbcb5dfe349fe3346e39ee",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/Migrations.ts",
+      "upstreamBlob": "657919798060c863b31f26416a747619348350ca"
+    },
+    {
+      "path": "crates/storage/examples/sqlite-preflight.rs",
+      "commit": "619ec525b598ca1cd0a1cd68d8a9102d3db66384",
+      "blob": "c51d2dca8d86e7f4b48161ac2fe6a0a4942c1d07",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "crates/storage/src/sqlite_import.rs",
+      "commit": "619ec525b598ca1cd0a1cd68d8a9102d3db66384",
+      "blob": "72bd30cec21670b0434b0e55e9d2425cc8de5da5",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "docs/porting/redb-cutover.md",
+      "commit": "619ec525b598ca1cd0a1cd68d8a9102d3db66384",
+      "blob": "9a78b0883f2d91fc2cb29e77d9785f15cd3d46c9",
+      "status": "candidate-documentation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "tools/sqlite-preflight.mjs",
+      "commit": "619ec525b598ca1cd0a1cd68d8a9102d3db66384",
+      "blob": "6fd329748b6a07bf67fa3aa71b986066255b5dc9",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "tools/verify-sqlite-preflight.mjs",
+      "commit": "619ec525b598ca1cd0a1cd68d8a9102d3db66384",
+      "blob": "35c399eeb4137a17c4915eab335b1f4e0a07efe1",
+      "status": "candidate-test",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    }
+  ]
+}
