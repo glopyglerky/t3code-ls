@@ -2,8 +2,16 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import { NodeId, RunAttemptId, TrimmedNonEmptyString } from "./index.ts";
 import {
+  EnvironmentId,
+  NodeId,
+  RunAttemptId,
+  ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./index.ts";
+import {
+  withMessageSenderNote,
   OrchestrationV2CommandOutputFrame,
   isDeliveredProviderTurn,
   OrchestrationV2ProviderTurn,
@@ -727,18 +735,27 @@ describe("latestProviderTurnForAttempt", () => {
   });
 });
 
-
 describe("launch receipt negotiation", () => {
   it("lets old servers strip the opt-in without changing the command", () => {
-    const { responseMode: _responseMode, ...legacyFields } = OrchestrationV2ThreadLaunchInput.fields;
+    const { responseMode: _responseMode, ...legacyFields } =
+      OrchestrationV2ThreadLaunchInput.fields;
     const legacyInput = Schema.Struct(legacyFields);
-    const input = { commandId: "launch", threadId: "thread", projectId: "project", title: "Thread",
-      modelSelection: { instanceId: "codex", model: "test" }, runtimeMode: "full-access",
-      interactionMode: "default", workspaceStrategy: { type: "root" },
-      initialMessage: { text: "Hello", attachments: [] } };
+    const input = {
+      commandId: "launch",
+      threadId: "thread",
+      projectId: "project",
+      title: "Thread",
+      modelSelection: { instanceId: "codex", model: "test" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+      initialMessage: { text: "Hello", attachments: [] },
+    };
     const decodeLegacy = Schema.decodeUnknownSync(legacyInput);
     expect(decodeLegacy({ ...input, responseMode: "receipt" })).toEqual(decodeLegacy(input));
-    expect(Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput)(input).responseMode).toBeUndefined();
+    expect(
+      Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput)(input).responseMode,
+    ).toBeUndefined();
   });
   it("requires an exact sequence for a projection-free receipt", () => {
     const decode = Schema.decodeUnknownSync(OrchestrationV2RpcSchemas.launchThread.output);
@@ -746,5 +763,65 @@ describe("launch receipt negotiation", () => {
     expect(decode(receipt)).toEqual(receipt);
     expect(() => decode({ responseMode: "receipt", threadId: "thread", resumed: true })).toThrow();
     expect(() => Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchResult)(receipt)).toThrow();
+  });
+});
+
+describe("withMessageSenderNote", () => {
+  const thread = {
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: ThreadId.make("t"),
+  } as const;
+  it.each([
+    [thread, "Hi", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi'],
+    [thread, " /git/review staged", " /git/review staged"],
+    [thread, "$deploy ship it", "$deploy ship it"],
+    [
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: EnvironmentId.make("e"),
+          threadId: ThreadId.make("r"),
+          title: "x",
+          receiverLabel: "Box",
+        },
+      },
+      "Hi",
+      '[T3 Code: the agent in T3 thread "r" on another environment "e" sent this message, not the user. You are running on "Box", not on that environment.]\n\nHi',
+    ],
+    [
+      { createdBy: "user", creationSource: "web", scheduledTaskId: ScheduledTaskId.make("s") },
+      "Hi",
+      '[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
+    ],
+    [
+      { createdBy: "agent", creationSource: "mcp" },
+      "Hi",
+      "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
+    ],
+    [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
+  ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
+    expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+
+  it("does not tell the receiver that a one-way sender's environment is linked", () => {
+    const note = withMessageSenderNote(
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: EnvironmentId.make("e"),
+          threadId: ThreadId.make("r"),
+          title: "x",
+          receiverLabel: "Box",
+        },
+      },
+      "Hi",
+    );
+    expect(note).toContain('"r"');
+    expect(note).toContain('"e"');
+    expect(note).toContain('"Box"');
+    expect(note).not.toContain("on linked environment");
   });
 });

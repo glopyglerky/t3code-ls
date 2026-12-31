@@ -179,6 +179,49 @@ describe("handoff budget", () => {
     assert.isAtMost(historyCost(selected.messages, selected.context), 3_000);
   });
 
+  it("keeps the newest typed instruction ahead of automation and output", () => {
+    const typed = message("item:typed", "user", "Ship the verified build");
+    const newest = { ...message("item:auto", "user", "a".repeat(4000)), automatedPrompt: true };
+    const selection = selectHistory({
+      messages: [
+        typed,
+        newest,
+        message("item:compact", "user", "/compact"),
+        { ...message("item:tool", "assistant", "x".repeat(4096)), kind: "command_execution" },
+      ],
+      coverage: "history",
+      budget: 1800,
+    });
+    assert.include(selection.messages, typed);
+    assert.sameMembers(selection.omittedItemIds, [newest.itemId, TurnItemId.make("item:tool")]);
+  });
+
+  it("keeps all recovery IDs but lists only the newest bounded suffix", () => {
+    const past = Array.from({ length: 101 }, (_, i) => "old-" + i);
+    const items = Array.from({ length: 4096 }, (_, i) =>
+      message("item-" + i + "-" + "q".repeat(i % 16), "assistant", "x".repeat(9000)),
+    );
+    const input = {
+      coverage: "Recover",
+      budget: 8192,
+      omittedItemIds: past,
+      omittedItems: past.length,
+    };
+    const selection = selectHistory({ ...input, messages: items });
+    assert.deepStrictEqual(
+      selection.omittedItemIds,
+      items.map((m) => m.itemId),
+    );
+    assert.equal(selection.omittedItems, 4197);
+    assert.include(selection.context, items.at(-1)!.itemId);
+    assert.notInclude(selection.context, items.at(-21)!.itemId);
+    assert.notInclude(selection.context, past.at(-1)!);
+    const short = selectHistory({ ...input, messages: items.slice(0, 1) });
+    assert.include(short.context, past.at(-1)!);
+    assert.include(short.context, items[0]!.itemId);
+    assert.notInclude(short.context, past.at(-20)!);
+  });
+
   it("points history recovery at the omitted items instead of a read from the thread's start", () => {
     const omitted = message("item:omitted", "assistant", "o".repeat(4_000));
     const selected = selectHistory({

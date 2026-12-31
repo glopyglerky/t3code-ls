@@ -99,6 +99,41 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
     }),
   );
 
+  it.effect("limits command output before selecting history and preserves the verdict", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const original = "verbose prefix " + "x".repeat(128 * 1024) + "DONE";
+      const turn = importedItem({ role: "assistant", id: "command", text: "", ordinal: 2 });
+      if (turn.type !== "assistant_message") throw new Error("Expected an assistant turn");
+      const command = {
+        ...turn,
+        type: "command_execution" as const,
+        input: "cargo test",
+        output: original,
+        exitCode: 0,
+      };
+      const handoff = yield* service.prepareLegacyImport({
+        threadId: ThreadId.make("thread:legacy-context"),
+        targetRunId: RunId.make("run:first-v2"),
+        toProviderThreadId: ProviderThreadId.make("provider-thread:first-v2"),
+        toProviderInstanceId: ProviderInstanceId.make("codex"),
+        items: [
+          importedItem({ role: "user", id: "one", text: "Check the crate", ordinal: 1 }),
+          command,
+        ],
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      assert.include(handoff.summaryText, "Check the crate");
+      const delivered = handoff.history?.messages.find((message) => message.itemId === command.id);
+      assert.isDefined(delivered);
+      assert.include(delivered.text, "cargo test");
+      assert.include(delivered.text, "[truncated]");
+      assert.include(delivered.text, "DONE");
+      assert.notInclude(delivered.text, "verbose prefix");
+      assert.equal(command.output, original);
+    }),
+  );
+
   it.effect("preserves role attribution when truncating imported history", () =>
     Effect.gen(function* () {
       const service = yield* ContextHandoffService.ContextHandoffServiceV2;
