@@ -25,6 +25,7 @@ import {
   contextCompactionTokenCounts,
   workEntriesViewedImagePaths,
   type ToolGroupSummaryKind,
+  collapseWorkEntryWhitespace,
   liveThoughtLine,
   workEntryHiddenByToolCallVisibility,
 } from "@t3tools/client-runtime/work-log/presentation";
@@ -95,7 +96,8 @@ function workEntryIsActiveTurnActivity(entry: WorkLogEntry): boolean {
 }
 
 function singleToolCallLabel(entry: WorkLogEntry): string {
-  if (entry.itemType === "reasoning") return entry.detail?.trim().replace(/\s+/g, " ") || "Thought";
+  if (entry.itemType === "reasoning")
+    return collapseWorkEntryWhitespace(entry.detail ?? "") || "Thought";
   const toolPresentation = resolveWorkEntryToolPresentation(entry, "completed");
   if (toolPresentation) return toolPresentation.displayName;
   const item = entry.structuredPayload;
@@ -134,7 +136,7 @@ function workEntryReadPaths(entry: WorkLogEntry, workspaceRoot: string | undefin
 export function workEntryDisplayLabel(entry: WorkLogEntry, workspaceRoot: string | undefined) {
   if (entry.itemType === "system_notice") return entry.label;
   if (entry.itemType === "reasoning" || entry.tone === "thinking") {
-    const thought = entry.detail?.trim().replace(/\s+/g, " ");
+    const thought = collapseWorkEntryWhitespace(entry.detail ?? "");
     return thought || entry.label;
   }
   const toolPresentation = resolveWorkEntryToolPresentation(entry);
@@ -229,7 +231,7 @@ export function liveWorkEntryLabel(
   const status = liveActivityToolStatus(entry.toolLifecycleStatus, active);
   if (entry.itemType === "reasoning") {
     return (
-      entry.detail?.trim().replace(/\s+/g, " ") ||
+      collapseWorkEntryWhitespace(entry.detail ?? "") ||
       (status === "inProgress" ? "Thinking" : "Thought")
     );
   }
@@ -1426,6 +1428,7 @@ export function liveAnswerPreview(entries: ReadonlyArray<TimelineEntry>): string
         : entry.kind === "work" && entry.entry.itemType === "reasoning"
           ? (entry.entry.detail ?? "")
           : "";
+    if (!text) continue;
     const line = liveThoughtLine(text);
     if (line !== "") return line;
   }

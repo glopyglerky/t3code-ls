@@ -256,6 +256,15 @@ function workLogEntryIsToolLike(entry: WorkLogPresentationEntry): boolean {
   return entry.itemType !== undefined && isToolLifecycleItemType(entry.itemType);
 }
 
+const NON_OUTPUT_DETAIL_ITEM_TYPES: ReadonlySet<WorkLogPresentationEntry["itemType"]> = new Set([
+  "reasoning",
+  "file_search",
+  "web_search",
+  "subagent",
+  "approval_request",
+  "user_input_request",
+]);
+
 function workEntryIndicatesToolFailureFromOutput(
   entry: WorkLogPresentationEntry,
   includeCommand: boolean,
@@ -267,10 +276,9 @@ function workEntryIndicatesToolFailureFromOutput(
   ) {
     return true;
   }
-  // Reasoning detail is the model's own prose (often tens of KB), not tool
-  // output: scanning it is slow on long threads and misreads phrases like
-  // "that exit code 2 is expected" as a failed tool.
-  if (!workLogEntryIsToolLike(entry) || entry.itemType === "reasoning") return false;
+  if (!workLogEntryIsToolLike(entry) || NON_OUTPUT_DETAIL_ITEM_TYPES.has(entry.itemType)) {
+    return false;
+  }
   if (
     resolveT3McpToolDefinition(workEntryToolName(entry)) &&
     t3ToolResultIndicatesFailure(workEntryToolOutput(entry))
@@ -663,16 +671,268 @@ export function toolGroupSummaryKind(
   return fallbackKinds.size === 1 ? fallbackKinds.values().next().value! : "mixed";
 }
 
-export function liveThoughtLine(markdown: string): string {
-  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
-  const text = (heading ?? markdown)
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
-    .replace(/`+|\*\*|~~/g, "")
-    .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (heading !== undefined) return text;
-  const end = /[.?!]["'”’)]?(?=\s)/.exec(text);
-  return end ? text.slice(0, end.index + end[0].length) : text;
+const isBlank = (char: string) => char === "" || /\s/.test(char);
+const isPunctuation = (char: string) => /[\p{P}\p{S}]/u.test(char);
+const isPathSeparator = (char: string) => char === "/" || char === "\\";
+const codeSpanPattern = /(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g;
+
+// Removes the `**` pairs Markdown reads as bold and keeps code spans, exponents (`2**3`) and
+// globstars (`src/**`). A pair whose ends could both be literal is bold around one word, or around
+// a path with no other asterisk in it (`**/my dir/**`), unless its paragraph has another globstar:
+// `**/*.ts, **/foo/** and dist/**` is three globs.
+function stripBoldMarkers(text: string): string {
+  if (!text.includes("**")) return text;
+  const codeSpans = [...text.matchAll(codeSpanPattern)].map(
+    (match) => [match.index, match.index + match[0].length] as const,
+  );
+  let codeSpan = 0;
+  const removed = new Set<number>();
+  let pathPairs: number[] = [];
+  let pathRuns: number[] = [];
+  let openers: Array<{
+    index: number;
+    end: number;
+    certain: boolean;
+    path: boolean;
+    unclosed: boolean;
+  }> = [];
+  let scanned = 0;
+  // A thought is read while it streams, so bold that has not closed yet is still bold.
+  const endParagraph = () => {
+    for (const opener of openers) if (opener.unclosed) removed.add(opener.index);
+    if (pathRuns.every((index) => removed.has(index) || pathPairs.includes(index))) {
+      for (const index of pathPairs) removed.add(index);
+    }
+    openers = [];
+    pathPairs = [];
+    pathRuns = [];
+  };
+  for (const match of text.matchAll(/(?<!\*)\*{2,3}(?!\*)/g)) {
+    const index = match.index;
+    const end = index + match[0].length;
+    while (codeSpan < codeSpans.length && codeSpans[codeSpan]![1] <= index) codeSpan++;
+    if (codeSpan < codeSpans.length && index > codeSpans[codeSpan]![0]) continue;
+    if (/\n[ \t]*\n/.test(text.slice(scanned, index))) endParagraph();
+    scanned = end;
+    const prev = text[index - 1] ?? "";
+    const next = text[end] ?? "";
+    if (isPathSeparator(prev) || isPathSeparator(next)) pathRuns.push(index);
+    // A backslash escapes the asterisk after it.
+    if (prev === "\\" || (prev === "/" && isPathSeparator(next))) continue;
+    const leftFlanking =
+      !isBlank(next) && (!isPunctuation(next) || isBlank(prev) || isPunctuation(prev));
+    const rightFlanking =
+      !isBlank(prev) && (!isPunctuation(prev) || isBlank(next) || isPunctuation(next));
+    const opener = openers.at(-1);
+    if (opener && rightFlanking) {
+      const inner = text.slice(opener.end, index);
+      const certain = opener.certain || (!leftFlanking && prev !== "/");
+      const aroundPath = opener.path && prev === "/" && !inner.includes("*");
+      if (certain || !/\s/.test(inner) || aroundPath) {
+        if (!certain && aroundPath) pathPairs.push(opener.index, index);
+        else removed.add(opener.index).add(index);
+        openers.pop();
+        continue;
+      }
+    }
+    if (!leftFlanking) continue;
+    openers.push({
+      index,
+      end,
+      // After a closing bracket it is an exponent: `(a+b)**2`.
+      certain: !rightFlanking && !isPathSeparator(next) && !/[)\]}]/.test(prev),
+      path: !rightFlanking && isPathSeparator(next),
+      unclosed: isBlank(prev) && /[\p{L}\p{N}`]/u.test(next),
+    });
+  }
+  endParagraph();
+  let stripped = "";
+  let from = 0;
+  for (const index of [...removed].sort((a, b) => a - b)) {
+    stripped += text.slice(from, index);
+    from = index + 2;
+  }
+  return stripped + text.slice(from);
+}
+
+// Every `[` before the same `]` fails alike, so brackets that are no link are matched and kept whole:
+// retrying from each one is quadratic.
+const unlinkedText = (markdown: string) =>
+  markdown
+    .replace(
+      /!?\[([^\]]*)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g,
+      (match, label: string, destination?: string) => (destination === undefined ? match : label),
+    )
+    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "");
+
+const plainText = (unlinked: string) =>
+  stripBoldMarkers(unlinked)
+    .replace(/`+|~~/g, "")
+    .replace(/(^|[^\w*])\*(?!\s)([^*\n]+)(?<!\s)\*(?![\w*])/g, "$1$2")
+    .replace(/(^|\W)_(?![\s_])((?:[^_\n]|(?<=\w)_(?=\w))+)(?<![\s_])_(?!\w)/g, "$1$2")
+    .replace(/\s+/g, " ");
+
+// Keep only the latest result of each scan. A provider can rewrite earlier lines,
+// so reuse it only when the entire scanned prefix still matches.
+function matchingPrefix<T extends { source: string }>(source: string, cached: T | undefined) {
+  return cached && source.slice(0, cached.source.length) === cached.source ? cached : undefined;
+}
+
+let lastWorkEntry: { source: string; text: string } | undefined;
+
+export function collapseWorkEntryWhitespace(value: string): string {
+  const source = value.trim();
+  // Trimming before caching means a whitespace run never straddles the join.
+  const previous = matchingPrefix(source, lastWorkEntry);
+  const text =
+    (previous?.text ?? "") + source.slice(previous?.source.length ?? 0).replace(/\s+/g, " ");
+  lastWorkEntry = { source, text };
+  return text;
+}
+
+const maxThoughtPrefix = 2_048;
+
+function firstSentence(text: string): string | undefined {
+  // CJK sentences end in full-width marks with no space after them.
+  const end = /[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?/.exec(text);
+  return end ? text.slice(0, end.index + end[0].length) : undefined;
+}
+
+const leadingHeadingPattern = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/;
+const headingLinePattern = /^ {0,3}\*\*([^*\r\n]+)\*\*[ \t]*\r?$/;
+const fenceLinePattern = /^( {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})+)? {0,3}(`{3,}|~{3,})/;
+
+interface HeadingScan {
+  source: string;
+  lineStart: number;
+  heading: string;
+  rendered: string | undefined;
+  fence: { marker: string; indent: number } | undefined;
+}
+
+let lastHeadingScan: HeadingScan | undefined;
+
+// Some providers concatenate every `**Heading**` section of a thought into one reasoning item;
+// track the newest completed heading outside fenced code blocks.
+function latestThoughtHeading(markdown: string): HeadingScan | undefined {
+  let heading = leadingHeadingPattern.exec(markdown)?.[1];
+  if (heading === undefined) return undefined;
+  const scan = matchingPrefix(markdown, lastHeadingScan);
+  heading = scan?.heading ?? heading;
+  let fence = scan?.fence;
+  let lineStart = scan?.lineStart ?? 0;
+  let lineEnd = markdown.indexOf("\n", scan?.source.length ?? 0);
+  // Skip the final unterminated line: it may still be streaming (`**Note:**` before ` more text`).
+  while (lineEnd !== -1) {
+    const line = markdown.slice(lineStart, lineEnd);
+    // A list item's fence ends when a nonblank line leaves the item.
+    if (fence?.indent && line.slice(0, fence.indent).trim()) fence = undefined;
+    const content = line.slice(fence?.indent ?? 0);
+    const match = fenceLinePattern.exec(content);
+    if (match) {
+      const marker = match[2]!;
+      const indent = match[1]?.length ?? 0;
+      const info = content.slice(match[0].length);
+      if (!fence) {
+        if (marker[0] === "~" || !info.includes("`")) fence = { marker, indent };
+      } else if (!indent && marker.startsWith(fence.marker) && info.trim() === "") {
+        fence = undefined;
+      }
+    } else if (!fence) {
+      heading = headingLinePattern.exec(line)?.[1] ?? heading;
+    }
+    lineStart = lineEnd + 1;
+    lineEnd = markdown.indexOf("\n", lineStart);
+  }
+  lastHeadingScan = {
+    source: markdown,
+    lineStart,
+    heading,
+    fence,
+    rendered: scan?.heading === heading ? scan.rendered : undefined,
+  };
+  return lastHeadingScan;
+}
+
+let completedLines: { source: string; text: string; hasSentence: boolean } | undefined;
+
+// Markdown cannot change complete lines that come before any link or bold. Keep the last partial
+// line out of the cache because a delimiter or list marker can still close there.
+function streamedThoughtText(markdown: string): string {
+  const previous = matchingPrefix(markdown, completedLines);
+  if (previous?.hasSentence) return previous.text;
+  const offset = previous?.source.length ?? 0;
+  const rest = markdown.slice(offset);
+  const unsafe = markdown.length <= maxThoughtPrefix ? 0 : rest.search(/\[|\*\*/);
+  let text = previous?.text ?? "";
+  const end = (unsafe === -1 ? rest : rest.slice(0, unsafe)).lastIndexOf("\n") + 1;
+  if (end > 0) {
+    const block = plainText(unlinkedText(rest.slice(0, end))).trimStart();
+    const sentence = firstSentence(block);
+    text += sentence ?? block;
+    completedLines = {
+      source: markdown.slice(0, offset + end),
+      text,
+      hasSentence: sentence !== undefined,
+    };
+    if (sentence !== undefined) return text;
+  }
+  if (unsafe !== -1) {
+    const whole = plainText(unlinkedText(markdown)).trim();
+    return firstSentence(whole) ?? whole;
+  }
+  const tail = plainText(unlinkedText(rest.slice(end))).trim();
+  return tail ? text + (firstSentence(tail) ?? tail) : text.trimEnd();
+}
+
+// When the caller will truncate, two UTF-16 units per code point plus one extra
+// code point suffice to detect overflow and locate the final grapheme boundary.
+export function liveThoughtLine(
+  detail: string,
+  sliceSource?: (text: string) => string,
+  previewLength = Infinity,
+): string {
+  const enough = 2 * (previewLength + 1);
+  const scan = latestThoughtHeading(detail);
+  if (scan) {
+    // The body streams under a stable heading. A caller's transform can depend
+    // on external state, so only reuse the untransformed heading's rendering.
+    if (sliceSource) return plainText(unlinkedText(sliceSource(scan.heading))).trim();
+    return (scan.rendered ??= plainText(unlinkedText(scan.heading)).trim());
+  }
+  const markdown = sliceSource ? sliceSource(detail) : detail;
+  // Read short prefixes, doubling in length, until one shows the first sentence. Only links and code
+  // spans reach across a blank line, and bold across a single newline, so a prefix with none left
+  // open reads the same as the whole text up to its end. One that fails costs a full parse on top,
+  // so prefixes stay short.
+  const start = markdown.slice(0, maxThoughtPrefix);
+  for (const boundary of [/\n[ \t]*\n/g, /\n/g]) {
+    while (boundary.exec(start) && boundary.lastIndex * 2 < markdown.length) {
+      const prefix = markdown.slice(0, boundary.lastIndex);
+      boundary.lastIndex *= 2;
+      if (prefix.length < enough && !/[.?!][^\s\p{L}\p{N}.?!]*\s|[。！？]/u.test(prefix)) continue;
+      const unlinked = unlinkedText(prefix);
+      if (unlinked.includes("[")) continue;
+      if (unlinked.includes("**")) {
+        if (!/\n[ \t]*\n$/.test(prefix)) break;
+        // Code spans only decide which `**` are kept, so they matter only when the prefix has some.
+        if (unlinked.replace(codeSpanPattern, "").includes("`")) continue;
+      }
+      const text = plainText(unlinked).trimStart();
+      const sentence = firstSentence(text);
+      if (sentence !== undefined) return sentence;
+      if (text.trimEnd().length >= enough) return text;
+    }
+  }
+  // In plain prose even a single space is a safe boundary. Keep the whitespace
+  // so a list marker or sentence at the cut is read with its following delimiter.
+  if (markdown.length > start.length && !/[[*_]/.test(start)) {
+    const end =
+      Math.max(start.lastIndexOf(" "), start.lastIndexOf("\n"), start.lastIndexOf("\t")) + 1;
+    const text = plainText(unlinkedText(start.slice(0, end))).trimStart();
+    const sentence = firstSentence(text);
+    if (sentence !== undefined) return sentence;
+    if (text.trimEnd().length >= enough) return text;
+  }
+  return streamedThoughtText(markdown);
 }
