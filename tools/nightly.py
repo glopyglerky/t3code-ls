@@ -160,6 +160,103 @@ class GitHub:
         except (URLError, TimeoutError, UnicodeError, json.JSONDecodeError) as error:
             raise TrackingError(f"GitHub API response could not be read: {type(error).__name__}.") from error
 
+    def graphql(self, query: str, variables: dict) -> dict:
+        payload = json.dumps({"query": query, "variables": variables}).encode()
+        try:
+            if self.token:
+                request = Request("https://api.github.com/graphql", data=payload, headers={
+                    "Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+                    "User-Agent": "t3-code-ls-nightly-tracker"})
+                with self.opener.open(request, timeout=30) as response:
+                    raw = response.read(4 * 1024 * 1024 + 1)
+            else:
+                # Use the existing GitHub CLI login without reading or printing a token.
+                # Pin the host even if an ambient GH_HOST selects another server.
+                result = subprocess.run(["gh", "api", "graphql", "--hostname", "github.com",
+                                         "--input", "-"], input=payload, capture_output=True,
+                                        check=True, timeout=45)
+                raw = result.stdout
+            if len(raw) > 4 * 1024 * 1024:
+                raise TrackingError("GitHub release response exceeded the safety limit.")
+            return json.loads(raw)
+        except (OSError, subprocess.SubprocessError, URLError, TimeoutError,
+                UnicodeError, json.JSONDecodeError) as error:
+            # CLI stderr and HTTP bodies can contain account details. Never echo them.
+            raise TrackingError("GitHub release query unavailable; use an existing GitHub login or API token. "
+                                "No partial REST inventory was accepted.") from error
+
+    def releases(self) -> list:
+        return graphql_releases(self.graphql)
+
+
+# REST list-releases stops at 1000 records even when its Link advertises more.
+# GraphQL returns only the metadata needed here, with an exact connection count.
+RELEASE_QUERY = """query T3NightlyReleases($after: String) {
+  repository(owner: "pingdotgg", name: "t3code") {
+    databaseId
+    releases(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes { databaseId tagName isDraft isPrerelease publishedAt }
+    }
+  }
+}"""
+
+
+def graphql_releases(query: Callable, max_pages: int = 1000) -> list:
+    releases, cursors, identifiers = [], set(), set()
+    after, total = None, None
+    for _ in range(max_pages):
+        result = query(RELEASE_QUERY, {"after": after})
+        if (not isinstance(result, dict)
+                or ("errors" in result and result["errors"] != [])):
+            raise TrackingError("GitHub release query failed; no partial inventory was accepted.")
+        try:
+            repository = result["data"]["repository"]
+            if (type(repository["databaseId"]) is not int
+                    or repository["databaseId"] != REPOSITORY_ID):
+                raise ValueError("wrong repository")
+            connection = repository["releases"]
+            count, nodes, page = connection["totalCount"], connection["nodes"], connection["pageInfo"]
+            if type(count) is not int or count < 0 or not isinstance(nodes, list) or len(nodes) > 100:
+                raise ValueError("invalid connection")
+            if total is None:
+                total = count
+            if count != total:
+                raise TrackingError("Release inventory changed while paging; resolve it again.")
+            more, cursor = page["hasNextPage"], page["endCursor"]
+            if type(more) is not bool or (cursor is not None and
+                    (not isinstance(cursor, str) or not cursor or len(cursor) > 1024)):
+                raise ValueError("invalid page information")
+            if nodes and cursor is None:
+                raise ValueError("nonempty page has no cursor")
+            if cursor is not None and cursor in cursors:
+                raise TrackingError("Release pagination did not advance; latest nightly is unknown.")
+            for node in nodes:
+                identifier = node["databaseId"]
+                if type(identifier) is not int or identifier < 1 or identifier in identifiers:
+                    raise ValueError("duplicate or invalid release identity")
+                if (not isinstance(node["tagName"], str) or type(node["isDraft"]) is not bool
+                        or type(node["isPrerelease"]) is not bool):
+                    raise ValueError("invalid release metadata")
+                identifiers.add(identifier)
+                releases.append({"id": identifier, "tag_name": node["tagName"],
+                                 "draft": node["isDraft"], "prerelease": node["isPrerelease"],
+                                 "published_at": node["publishedAt"]})
+            if len(releases) > total:
+                raise ValueError("inventory exceeds count")
+            if not more:
+                if len(releases) != total:
+                    raise TrackingError("Incomplete release inventory; latest nightly is unknown.")
+                return releases
+            if not nodes or cursor is None or cursor in cursors:
+                raise TrackingError("Release pagination did not advance; latest nightly is unknown.")
+            cursors.add(cursor)
+            after = cursor
+        except (KeyError, TypeError, ValueError) as error:
+            raise TrackingError("Malformed GitHub release connection; no partial result was accepted.") from error
+    raise TrackingError("Release pagination limit reached; latest nightly is unknown.")
+
 
 def next_page(headers: dict) -> str | None:
     link = next((value for key, value in headers.items() if key.lower() == "link"), None)
@@ -478,9 +575,9 @@ def write_json(path: Path, value: dict) -> bool:
     return True
 
 
-def current_performance_floor(get: Callable) -> dict:
+def current_performance_floor(get: Callable, releases: list | None = None) -> dict:
     """Resolve both live refs, including annotated tags, without changing any pin."""
-    release = latest_nightly(all_releases(get))
+    release = latest_nightly(all_releases(get) if releases is None else releases)
     night = resolve_tag(get, release["tag"])
     ref, _ = get(f"{API}/git/ref/heads/main")
     if (not isinstance(ref, dict) or ref.get("ref") != "refs/heads/main"
@@ -535,7 +632,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "performance-baseline":
-            current = current_performance_floor(GitHub(os.environ.get("GITHUB_TOKEN")).get)
+            client = GitHub(os.environ.get("GITHUB_TOKEN"))
+            current = current_performance_floor(client.get, client.releases())
             if args.measured is not None or args.candidate is not None:
                 check_performance_floor(args.repo_root, current, require_sha(args.measured),
                                         require_sha(args.candidate))
@@ -550,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise TrackingError("A check report cannot overwrite the source lock.")
             lock = read_lock(args.lock)
             client = GitHub(os.environ.get("GITHUB_TOKEN"))
-            metadata = latest_nightly(all_releases(client.get))
+            metadata = latest_nightly(client.releases())
             baseline = lock["upstream"]
             if baseline["channel"] == "nightly":
                 if published_time(metadata["published_at"]) < published_time(baseline["published_at"]):

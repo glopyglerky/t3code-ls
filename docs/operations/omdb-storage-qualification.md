@@ -60,9 +60,15 @@ unchanged-payload case that proves truncation markers cannot grow a row.
 
 The complete generated plan still requires full fork qualification because no
 verified successful ancestor was available. The required performance-baseline
-command failed with HTTP 422. Both verified supplied Forge executables rejected
-`rit` as unknown despite advertising it. The Rust source guards cannot complete against the Linux input snapshot without
-Git metadata; creating another checkout was prohibited. The unchanged README
+command initially failed with HTTP 422; the subsequent complete GraphQL release
+inventory repair and its fail-closed checks are documented in
+[upstream-baseline-tracker.md](upstream-baseline-tracker.md). The initial Rit
+attempts used ordinary CLI flags before `rit`, which selected the wrong dispatch.
+The verified executables support native `forge rit --rit-snapshot ...` with
+`rit` as the first argument. The subsequent orchestration batch retained a native
+Rit inventory of the existing checkout, current upstream and nightly snapshots.
+The Rust source guards still cannot complete against the Linux input snapshot
+without Git metadata; creating another checkout was prohibited. The unchanged README
 body was separately compared with the integrated Git object in the existing
 checkout. Source guards and the full client/Labs performance matrix remain
 integration requirements; the scoped Git inventory
