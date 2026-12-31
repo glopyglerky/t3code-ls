@@ -186,6 +186,54 @@
       "status": "candidate-adaptation",
       "upstreamPath": null,
       "upstreamBlob": null
+    },
+    {
+      "path": "apps/server/src/cloud/servicePreflight.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "ab44c0c06d29e6f7f095346ef4d96a80434293d6",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/cloud/servicePreflight.ts",
+      "upstreamBlob": "741b60b284518ba489a1d834171da94d50ccaccd"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations.test.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "3994564c9b375f10d075f4066d9f47f0f61f63fd",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/persistence/Migrations.test.ts",
+      "upstreamBlob": "7794539430a9009c126d1338a090b1c354b5d3d3"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "a33764dd448f91de5edb600dd9b12aaddb1a7547",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/Migrations.ts",
+      "upstreamBlob": "657919798060c863b31f26416a747619348350ca"
+    },
+    {
+      "path": "apps/server/src/persistence/databaseMigrationHead.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "551833068874f85cd7ec8fa22f0b26f4a2b23bba",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/databaseMigrationHead.ts",
+      "upstreamBlob": "b7f64e0431883860384be1ba4e14504a0b53d216"
+    },
+    {
+      "path": "apps/server/src/persistence/migrateSqliteToOmdb.ts",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "ca3ae49fc7b861d5b45aed7e4d5c61740b5f0ca2",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/Migrations.ts",
+      "upstreamBlob": "657919798060c863b31f26416a747619348350ca"
+    },
+    {
+      "path": "apps/server/src/persistence/omdb-schema.json",
+      "commit": "b0055d7f6b6feabc4972601c66191516ebfeaf0a",
+      "blob": "037800ac8b461825eefbcb5dfe349fe3346e39ee",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/persistence/Migrations.ts",
+      "upstreamBlob": "657919798060c863b31f26416a747619348350ca"
     }
   ]
 }
