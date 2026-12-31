@@ -22,8 +22,12 @@ The partial source batch in [the candidate inventory](../porting/candidate-f00fd
 compares actual main `f00fdfdd89cd31d163a3d894aa5915e418456b58` and published
 nightly `v0.1.19-nightly.20261231.7071` at
 `d2e6487045597eac7601be7837503b8e280b368d`. The three scoped upstream files
-have identical blobs in those revisions. This does not advance the integrated
-source pin or qualify the rest of current upstream.
+have identical blobs in those revisions. Before handoff, main advanced to
+`78c70108a1e4057b0c0e4e988374b2c1683585ff`; the three scoped blobs stayed
+identical. Its additional Orchestrator and RemoteDelegation changes are not
+integrated here. The oracle retains its original immutable source identity.
+This does not advance the integrated source pin or qualify the rest of current
+upstream.
 
 Eligible native retention now applies upstream's 4,096 UTF-16-unit input cap,
 keeping both ends, and its 2,000-unit command-output tail with the truncation
