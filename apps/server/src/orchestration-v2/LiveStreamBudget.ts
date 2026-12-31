@@ -26,12 +26,41 @@ export interface RetainedLiveItem<A> {
 // Immutable events are shared across subscribers; cache sizes without retaining events or serialized copies.
 const serializedSizes = new WeakMap<object, number>();
 
-function serializedSize(value: object): number {
+export function estimateSerializedBytes(value: object): number {
   const cached = serializedSizes.get(value);
   if (cached !== undefined) {
     return cached;
   }
-  const bytes = Buffer.byteLength(JSON.stringify(value));
+  // Subscriber wrappers differ while their immutable domain event is shared. Size that
+  // exact subtree once. Other shapes and custom serializers keep the full JSON path.
+  const keys = Object.keys(value);
+  let bytes: number;
+  if (
+    keys.length === 3 &&
+    keys.every((key) => key === "kind" || key === "sequence" || key === "event") &&
+    !("toJSON" in value) &&
+    "kind" in value &&
+    value.kind === "event" &&
+    "sequence" in value &&
+    typeof value.sequence === "number" &&
+    Number.isFinite(value.sequence) &&
+    "event" in value &&
+    typeof value.event === "object" &&
+    value.event !== null &&
+    !("toJSON" in value.event)
+  ) {
+    let eventBytes = serializedSizes.get(value.event);
+    if (eventBytes === undefined) {
+      eventBytes = Buffer.byteLength(JSON.stringify(value.event), "utf8");
+      serializedSizes.set(value.event, eventBytes);
+    }
+    bytes =
+      Buffer.byteLength('{"kind":"event","sequence":,"event":}') +
+      JSON.stringify(value.sequence).length +
+      eventBytes;
+  } else {
+    bytes = Buffer.byteLength(JSON.stringify(value), "utf8");
+  }
   serializedSizes.set(value, bytes);
   return bytes;
 }
@@ -88,7 +117,7 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
       if (failure) {
         return Effect.fail(failure);
       }
-      const serializedBytes = serializedSize(payload);
+      const serializedBytes = estimateSerializedBytes(payload);
       const nextItems = retained.size + 1;
       const nextSerializedBytes = retainedSerializedBytes + serializedBytes;
       if (nextItems > maxItems || nextSerializedBytes > maxSerializedBytes) {
@@ -111,7 +140,7 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
       }
       const next = values.map((value) => ({
         value,
-        serializedBytes: serializedSize(payload(value)),
+        serializedBytes: estimateSerializedBytes(payload(value)),
       }));
       let nextItems = retained.size + next.length;
       let nextSerializedBytes =
