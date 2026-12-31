@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) const COLUMNS: [&str; 9] = [
+pub(super) const COLUMNS: [&str; 10] = [
     "codex_native_turn",
     "pull_request_number",
     "_deleted",
@@ -12,6 +12,7 @@ pub(super) const COLUMNS: [&str; 9] = [
     "_recovery",
     "_worktree_path",
     "_root_thread",
+    "_queued_input_run",
 ];
 
 /// SQLite json_extract returns SQL scalars, with booleans represented as
@@ -223,6 +224,21 @@ pub(super) fn values(name: &str, row: &Map<String, Value>) -> Result<Vec<(&'stat
         }
         ITEMS => {
             let kind = text(row, "type")?;
+            // Migration 92: an unreadable payload must not reject the write or
+            // enter the partial index. SQLite resolves the first duplicate key.
+            if kind == "user_message"
+                && payload.is_some()
+                && json_identity(&text(row, "payload_json")?, &["inputIntent"])?
+                    == Some(text_cell("queued_turn"))
+            {
+                result.push((
+                    "_queued_input_run",
+                    json!([
+                        row.get("thread_id").ok_or(Error::IncompatibleStore)?,
+                        row.get("run_id").ok_or(Error::IncompatibleStore)?
+                    ]),
+                ));
+            }
             if live_item
                 && matches!(
                     kind.as_str(),

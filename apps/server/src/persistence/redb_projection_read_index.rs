@@ -369,7 +369,16 @@ pub(super) async fn replace(
         .as_deref()
         .map(decode)
         .transpose()?;
+    if let Some(state) = &state {
+        if ![1, 2].contains(&state.version)
+            || state.table_index > SPECS.len()
+            || state.ready != (state.table_index == SPECS.len())
+        {
+            return Err(Error::IncompatibleStore);
+        }
+    }
     let strict = state.as_ref().is_some_and(|state| state.ready);
+    let legacy_queued = state.as_ref().is_some_and(|state| state.version == 1);
     let old_order = if let Some(old) = old {
         let order = row_order(tx, catalog, name, &primary(name, old)?, true).await?;
         window::remove(tx, catalog, name, old, order, strict).await?;
@@ -380,7 +389,7 @@ pub(super) async fn replace(
                     tx.delete(key).await?;
                     adjust_count(tx, catalog, &witness, false).await?;
                 }
-                None if !strict => (),
+                None if !strict || (legacy_queued && witness.column == "_queued_input_run") => (),
                 _ => return Err(Error::IncompatibleStore),
             }
         }
@@ -440,11 +449,14 @@ pub(crate) async fn is_prepared(session: &mut Session) -> Result<bool> {
     let Some(state) = state else {
         return Ok(false);
     };
-    if state.version != 1
+    if ![1, 2].contains(&state.version)
         || state.table_index > SPECS.len()
         || state.ready != (state.table_index == SPECS.len())
     {
         return Err(Error::IncompatibleStore);
+    }
+    if state.version == 1 {
+        return Ok(false);
     }
     if state.ready {
         ready(session).await?;
@@ -723,18 +735,29 @@ impl Store {
         let mut state = match tx.get(&state_key).await? {
             Some(bytes) => decode::<ReadPreparation>(&bytes)?,
             None => ReadPreparation {
-                version: 1,
+                version: 2,
                 table_index: 0,
                 after: None,
                 indexed_rows: 0,
                 ready: false,
             },
         };
-        if state.version != 1
+        if ![1, 2].contains(&state.version)
             || state.table_index > SPECS.len()
             || state.ready != (state.table_index == SPECS.len())
         {
             return Err(Error::IncompatibleStore);
+        }
+        if state.version == 1 {
+            // Revisit every row in bounded pages; insertion orders and existing
+            // witnesses remain intact and each entry increments its count once.
+            state = ReadPreparation {
+                version: 2,
+                table_index: 0,
+                after: None,
+                indexed_rows: 0,
+                ready: false,
+            };
         }
         if state.ready {
             tx.rollback().await?;
