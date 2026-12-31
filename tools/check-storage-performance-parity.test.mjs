@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { bundleHash, options } from "./collect-storage-performance.mjs";
 import {
-  collectorHash, compareMetric, minimumPairs, order, protocol, qualify, roles, summaries, summarize,
+  accept, requireAdvantage, collectorHash, compareMetric, minimumPairs, order, protocol, qualify, roles, summaries, summarize,
 } from "./check-storage-performance-parity.mjs";
 import {
   checkCanary, checkLabs, digest, readCanary, requested, seedHistory, threshold, usedBytes,
@@ -208,6 +208,23 @@ test("a complete signed matrix is checked against each baseline from raw, ordere
   }
   report.summary = summaries(report.trials);
   assert.deepEqual(qualify(seal(report), policy), []);
+  const target = { scenario: "thread-open", metric: "latencyMs", minimumBasisPoints: 500 };
+  assert.throws(() => requireAdvantage(report, undefined), /application metric/);
+  assert.throws(() => requireAdvantage(report, { ...target, minimumBasisPoints: 0 }), /positive/);
+  assert.throws(() => requireAdvantage(report, target), /insufficient application advantage/);
+  const better = structuredClone(report);
+  for (const trial of better.trials.filter((t) => t.role === "candidate")) {
+    trial.metrics = { ...metrics, "thread-open": { ...metrics["thread-open"], latencyMs: 9 } };
+  }
+  better.summary = summaries(better.trials);
+  const detected = { main: policy.upstream.commit, nightly: "f".repeat(40), tag: "tag", releaseId: 1 };
+  const release = { ...policy, detected, advantage: target };
+  const signed = seal(better);
+  assert.ok(accept(signed, release, () => detected).passed);
+  assert.throws(() => accept(signed, release, () => ({ ...detected, nightly: "e".repeat(40) })), /upstream changed/);
+  for (const t of better.trials.filter((t) => t.role === "candidate" && t.dataset.threads === 100).slice(0, 49))
+    t.metrics = metrics;
+  assert.throws(() => requireAdvantage(better, target), /insufficient application advantage/);
   const first = report.trials[0];
   first.metrics = { ...metrics, sync: { ...metrics.sync, bytesPerSecond: 11 } };
   report.summary["100/upstream/sync/bytesPerSecond"].p99++;

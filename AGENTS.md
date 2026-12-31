@@ -70,7 +70,7 @@ affected checks. A trusted upstream revision does not qualify our Rust replaceme
 Original behavior is available from `pingdotgg/t3code` at the immutable commit
 and tree in `upstream.lock.json`. The current integrated pin remains explicit;
 the porting planner follows the trusted default branch at an immutable commit.
-Nightly release tracking remains available for release comparisons. Record
+Resolve main and the latest published nightly at every integration and release. Record
 detected, integrated and qualified revisions separately. Review
 changes against port-map.json, including translated files that Git cannot match.
 New upstream functionality may retain its original implementation. A changed pin
@@ -126,6 +126,16 @@ or add speculative attribution comments. Carry this rule into worker handoffs.
 - Do not publish, deploy, rename repositories, rewrite history or change visibility/license unless the user has authorized that exact scope. Do not send messages to others without authorization.
 
 
-## Storage and performance acceptance
+## Continuous upstream and performance acceptance
 
-Every candidate must maintain or improve end-to-end performance against current upstream T3 Code with applicable Labs optimizations (including old tool-call deletion) enabled, and against the previous accepted LS revision. Compare equivalent hardware, workloads, retention and durability. Missing evidence blocks acceptance. Run `node tools/check-storage-performance-parity.mjs report.json` on measured comparison reports; this checker does not itself collect evidence or qualify a release. Preserve active execution, user messages and recovery evidence; measure disposable bytes before changing retention. Never clean installed user state during qualification.
+This policy applies to every change and every release. LS optimizes current stock T3 Code. Before designing an alternative inspect both current main and the latest published nightly. Review the actual code for historical pruning, idle subagents, old tool inputs and results, pre-compaction trimming, payload limits, protected forks and checkpoints, indexed thread deletion, physical reclamation, provider state, worktree and artifact cleanup, batching, cache rewrites and write amplification. Preserve conversation history, execution dependencies and recovery. Attribute upstream's reported 82% reduction to upstream alone.
+
+Use Forge with the Rit source inventory and port map to compare changes since integration and qualification. Classify affected paths as already represented, direct integration, native translation, measured superior replacement or unresolved. Bring over existing solutions first. Translate behavior into OMDB only where required and run affected differential tests. Extend policy only for a measured gap. Track detected, integrated and qualified revisions separately. Advance the source pin only with corresponding integration. Never treat a partial port as current.
+
+Measure the actual application against both optimized stock with applicable Labs features enabled and the previous accepted LS build. Match features, hardware, workload, configuration, retention, durability, isolation, recovery and security. Missing evidence or any affected regression blocks acceptance. Component fixtures, language choice, engine choice or deleting more data cannot establish a win. Require a meaningful product advantage over stock. Optimize, replace or remove slower native paths. Justify ordered indexes, borrowing, batching, typed persistence, page reuse, references, deduplication, incremental accounting, concurrency and recovery changes with measured benefit including their overhead. Never modify installed user state to qualify a candidate.
+
+### Forge acceptance procedure
+
+1. Run `python3 -IB tools/nightly.py performance-baseline --repo-root .` before integration and qualification. Retain its JSON as `detected` in the independently protected policy. Provision the immutable main, nightly, candidate and measured Git objects and ancestry in the qualification checkout. A nightly outside main needs independent integration and comparison before acceptance.
+2. Before trials set the protected `advantage` object with `scenario`, `metric` and a positive integer `minimumBasisPoints` chosen for user impact. Preserve existing signer, executable, hardware and build pins. Reuse verified Forge artifacts and measurements only for unchanged relevant inputs, execution profile and workload. A new upstream observation requires a fresh comparison of inputs. Only changes confined to root CONTRIBUTING.md and CODE_OF_CONDUCT.md automatically permit reusing the measured source. Review all other deltas and reuse unaffected work incrementally.
+3. Run `T3_PERF_RELEASE_POLICY=protected.json node tools/check-storage-performance-parity.mjs receipt.json` on the signed application matrix. The CLI resolves both tips again and checks the immutable candidate lock and port map. Require the prespecified improvement at every history size for the median and one-sided 95% paired bound, plus parity for all metrics against both baselines. A drift, unavailable upstream, or incomplete report blocks acceptance. Refresh the observation and re-evaluate affected inputs. Preserve the receipt and decision in Forge. This gate alone cannot approve a release.

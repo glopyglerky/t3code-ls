@@ -478,6 +478,41 @@ def write_json(path: Path, value: dict) -> bool:
     return True
 
 
+def current_performance_floor(get: Callable) -> dict:
+    """Resolve both live refs, including annotated tags, without changing any pin."""
+    release = latest_nightly(all_releases(get))
+    night = resolve_tag(get, release["tag"])
+    ref, _ = get(f"{API}/git/ref/heads/main")
+    if (not isinstance(ref, dict) or ref.get("ref") != "refs/heads/main"
+            or not isinstance(ref.get("object"), dict) or ref["object"].get("type") != "commit"):
+        raise TrackingError("Expected the upstream main commit.")
+    return {"main": require_sha(ref["object"].get("sha")), "nightly": night,
+            "tag": release["tag"], "releaseId": release["release_id"]}
+
+
+def check_performance_floor(root: Path, current: dict, measured: str, candidate: str) -> None:
+    """Bind the live comparison to the immutable candidate and measured stock source."""
+    main, night = require_sha(current["main"]), require_sha(current["nightly"])
+    for commit in {main, night, measured, candidate}:
+        ensure_commit(root, commit)
+    for name, commit in (("nightly", night), ("measurement", measured)):
+        if candidate_relation(root, commit, main) not in ("equal", "ahead"):
+            raise TrackingError(f"Current main does not cover the {name}. Review both histories.")
+    # Diff names as bytes. Do not collapse renames or allow broad docs globs.
+    changes = git(root, "diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", measured, main, "--")
+    if set(changes.split(b"\0")) - {b"", b"CONTRIBUTING.md", b"CODE_OF_CONDUCT.md"}:
+        raise TrackingError("Upstream inputs changed. Refresh integration and affected measurements.")
+    try:
+        lock = json.loads(git(root, "show", f"{candidate}:upstream.lock.json"))["upstream"]
+        ports = json.loads(git(root, "show", f"{candidate}:port-map.json"))
+        if (lock["repository"] != REPOSITORY or lock["commit"] != measured
+                or lock["root_tree"] != git(root, "rev-parse", measured + "^{tree}").decode().strip()
+                or ports["integrated_upstream_commit"] != measured):
+            raise TrackingError("Candidate integration does not match measured upstream.")
+    except (KeyError, TypeError, ValueError) as error:
+        raise TrackingError("Invalid candidate source bindings.") from error
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -493,8 +528,19 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--lock", type=Path, required=True)
     check.add_argument("--output", type=Path, required=True)
     check.add_argument("--fetch", action="store_true", help="Fetch missing immutable upstream commit objects, without updating branches.")
+    floor = commands.add_parser("performance-baseline", help="Resolve current main and nightly for Forge.")
+    floor.add_argument("--repo-root", type=Path, required=True)
+    floor.add_argument("--measured", help="Immutable measured upstream commit for release acceptance")
+    floor.add_argument("--candidate", help="Immutable candidate with integrated source bindings")
     args = parser.parse_args(argv)
     try:
+        if args.command == "performance-baseline":
+            current = current_performance_floor(GitHub(os.environ.get("GITHUB_TOKEN")).get)
+            if args.measured is not None or args.candidate is not None:
+                check_performance_floor(args.repo_root, current, require_sha(args.measured),
+                                        require_sha(args.candidate))
+            print(json.dumps(current))
+            return 0
         if args.command == "snapshot":
             ensure_commit(args.repo_root, args.commit)
             metadata = release_metadata({"id": args.release_id, "tag_name": args.tag, "published_at": args.published_at})

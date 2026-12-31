@@ -30,6 +30,19 @@ def api(fixtures):
 
 
 class NightlyMetadata(unittest.TestCase):
+    def test_live_floor_uses_published_release_and_exact_main(self):
+        def get(url):
+            if "releases?" in url:
+                return [release()], {}
+            ref = url.split("/git/ref/")[1]
+            return {"ref": "refs/" + ref, "object": {"type": "commit",
+                    "sha": ("b" if ref == "heads/main" else "a") * 40}}, {}
+
+        self.assertEqual(nightly.current_performance_floor(get), {
+            "main": "b"*40, "nightly": "a"*40, "tag": release()["tag_name"], "releaseId": 1})
+        with self.assertRaises(nightly.TrackingError):
+            nightly.current_performance_floor(lambda url: get(url.replace("heads/main", "heads/other")))
+
     def test_selects_published_nightly_across_every_page(self):
         first = f"{nightly.API}/releases?per_page=100"
         second = f"{nightly.API}/releases?per_page=100&page=2"
@@ -164,6 +177,29 @@ class ImmutableSnapshots(unittest.TestCase):
             "repository": nightly.REPOSITORY, "channel": "default-branch", "branch": "main",
             "source_url": f"https://github.com/{nightly.REPOSITORY}/commit/{commit}",
         }, commit)
+
+    def test_release_binds_both_tips_and_immutable_locks(self):
+        self.write_port_map()
+        (self.root / "upstream.lock.json").write_text(json.dumps(self.lock))
+        candidate = self.commit("LS")
+        self.run_git("checkout", "--detach", self.base)
+        (self.root / "CONTRIBUTING.md").write_text("non-product")
+        docs = self.commit("docs")
+        current = {"main": docs, "nightly": self.base}
+        nightly.check_performance_floor(self.root, current, self.base, candidate)
+        with self.assertRaisesRegex(nightly.TrackingError, "nightly"):
+            nightly.check_performance_floor(self.root, dict(current, nightly=candidate), self.base, candidate)
+        with self.assertRaises(nightly.TrackingError):
+            nightly.check_performance_floor(self.root, current, self.base, docs)
+        (self.root / "apps/server/source.txt").rename(self.root / "CODE_OF_CONDUCT.md")
+        changed = self.commit("renamed runtime")
+        with self.assertRaisesRegex(nightly.TrackingError, "inputs changed"):
+            nightly.check_performance_floor(self.root, dict(current, main=changed), self.base, candidate)
+        self.run_git("checkout", "--detach", candidate)
+        self.write_port_map()
+        (self.root / "port-map.json").write_text(json.dumps({"integrated_upstream_commit": changed}))
+        with self.assertRaisesRegex(nightly.TrackingError, "integration"):
+            nightly.check_performance_floor(self.root, current, self.base, self.commit("wrong map"))
 
     def test_default_branch_lock_has_immutable_source_without_release_identity(self):
         lock = self.default_branch_lock(self.base)

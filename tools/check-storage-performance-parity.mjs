@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkCanary, checkLabs, digest, histories, requested, sha256 } from "./storage-performance-workload.mjs";
 
 export const roles = ["upstream", "previous", "candidate"];
@@ -192,14 +193,60 @@ export function qualify(receipt, policy) {
   return failures;
 }
 
+// Parity is a necessary diagnostic. Product acceptance also needs a prespecified,
+// statistically supported application gain and a fresh upstream comparison.
+export function requireAdvantage(report, target) {
+  const { scenario, metric, minimumBasisPoints } = target ?? {};
+  assert.ok(scenarios.includes(scenario) && ["latencyMs", ...required[scenario], ...resources].includes(metric),
+    "select an application metric in the protected release policy");
+  assert.ok(Number.isSafeInteger(minimumBasisPoints) && minimumBasisPoints > 0 && minimumBasisPoints <= 10000,
+    "predeclare a positive minimum gain");
+  for (const threads of histories) {
+    const values = (role) => report.trials.filter((trial) => trial.dataset.threads === threads && trial.role === role)
+      .map((trial) => trial.metrics[scenario][metric]);
+    const baseline = values("upstream");
+    const candidate = values("candidate");
+    const direction = largerIsBetter(metric) ? 1 : -1;
+    const improvement = (observed, reference) => {
+      assert.ok(reference > 0, "zero comparison denominator");
+      const bps = direction * (observed - reference) / reference * 10000;
+      assert.ok(Number.isFinite(bps), "nonfinite gain");
+      return bps;
+    };
+    const gains = candidate.map((value, i) => improvement(value, baseline[i])).sort((a, b) => b - a);
+    const lower95 = gains[binomialRank(gains.length, 0.95)];
+    const medianGain = improvement(summarize(candidate).p50, summarize(baseline).p50);
+    assert.ok(Math.min(lower95, medianGain) >= minimumBasisPoints,
+      "insufficient application advantage at " + threads + " threads");
+  }
+}
+
+function liveFloor(policy) {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const result = execFileSync("python3", ["-IB", "tools/nightly.py", "performance-baseline",
+    "--repo-root", root, "--measured", policy.upstream.commit, "--candidate", policy.candidate.commit],
+    { cwd: root, encoding: "utf8", timeout: 180000, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" } });
+  return JSON.parse(result);
+}
+
+export function accept(receipt, policy, refresh = liveFloor) {
+  const failures = qualify(receipt, policy);
+  if (failures.length) return { passed: false, failures };
+  requireAdvantage(receipt.report, policy.advantage);
+  const detected = refresh(policy);
+  assert.deepEqual(detected, policy.detected, "upstream changed after preflight");
+  return { passed: true, failures, detected, integrated: receipt.report.builds.candidate.integrated,
+    qualifiedAgainst: receipt.report.builds.upstream.commit, advantage: policy.advantage };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     assert.equal(process.argv.length, 3, "Usage: node tools/check-storage-performance-parity.mjs receipt.json");
     const receipt = JSON.parse(readFileSync(process.argv[2], "utf8"));
     assert.ok(process.env.T3_PERF_RELEASE_POLICY, "Missing protected T3_PERF_RELEASE_POLICY file");
-    const failures = qualify(receipt, JSON.parse(readFileSync(process.env.T3_PERF_RELEASE_POLICY, "utf8")));
-    console.log(JSON.stringify({ passed: !failures.length, failures }, null, 2));
-    if (failures.length) process.exitCode = 1;
+    const result = accept(receipt, JSON.parse(readFileSync(process.env.T3_PERF_RELEASE_POLICY, "utf8")));
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.passed) process.exitCode = 1;
   } catch (error) {
     console.error(JSON.stringify({ passed: false, reason: error.message }));
     process.exitCode = 1;
