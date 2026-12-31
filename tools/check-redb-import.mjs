@@ -292,7 +292,7 @@ await scenario("competing importers publish one complete generation", async ({ f
 const proof = {
   schema: 1,
   executable_sha256: hash(await FS.readFile(executable)),
-  engine: "redb 4.5.0 / MultiWriter / Immediate",
+  engine: "redb 5.0.1 / MultiWriter / Immediate",
   checks,
   scope: "Native typed-row hydration and atomic catalog activation. Production SQL repository cutover and derived search indexes remain unimplemented.",
 };

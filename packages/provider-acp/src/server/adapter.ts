@@ -78,6 +78,7 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import {
   applyAcpAgentTerminalUpdate,
   acpContentBlockDisplayText,
+  acpContentBlockFullText,
   embeddedTerminalIdsFromSessionUpdate,
   extractMcpToolCallIdentity,
   findModelConfigOption,
@@ -3119,7 +3120,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const update = notification.update;
           if (update.sessionUpdate === "agent_message_chunk") {
-            const text = acpContentBlockDisplayText(update.content);
+            const text = acpContentBlockFullText(update.content);
             if (text !== undefined) {
               yield* emitSubagentAssistant(subagent, text, "append", update.messageId);
             }
@@ -3129,7 +3130,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (update.content === undefined) return;
             const text = (update.content ?? [])
               .flatMap((content) => {
-                const display = acpContentBlockDisplayText(content);
+                const display = acpContentBlockFullText(content);
                 return display === undefined ? [] : [display];
               })
               .join("\n");
@@ -5338,7 +5339,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               update.sessionUpdate === "agent_message_chunk" ||
               update.sessionUpdate === "agent_thought_chunk"
             ) {
-              const text = acpContentBlockDisplayText(update.content);
+              const text =
+                update.sessionUpdate === "user_message_chunk"
+                  ? acpContentBlockDisplayText(update.content)
+                  : acpContentBlockFullText(update.content);
               if (text === undefined) return;
               const lateBackgroundMutations =
                 update.content.type === "text"
@@ -5373,7 +5377,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (update.content === undefined) return;
               const text = (update.content ?? [])
                 .flatMap((content) => {
-                  const display = acpContentBlockDisplayText(content);
+                  const display =
+                    update.sessionUpdate === "user_message"
+                      ? acpContentBlockDisplayText(content)
+                      : acpContentBlockFullText(content);
                   return display === undefined ? [] : [display];
                 })
                 .join("\n");
@@ -5533,7 +5540,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               break;
             }
             case "agent_message_chunk": {
-              const text = acpContentBlockDisplayText(update.content);
+              const text = acpContentBlockFullText(update.content);
               if (text !== undefined) {
                 const startsNewAssistantSegment = context.assistant.current === null;
                 if (context.pendingInjectedReport.size > 0) {
@@ -5552,7 +5559,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               break;
             }
             case "agent_thought_chunk": {
-              const text = acpContentBlockDisplayText(update.content);
+              const text = acpContentBlockFullText(update.content);
               if (text !== undefined) {
                 yield* appendText(context, "reasoning", text, update.messageId);
               }
@@ -5564,7 +5571,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (update.content === undefined) break;
               const text = (update.content ?? [])
                 .flatMap((content) => {
-                  const display = acpContentBlockDisplayText(content);
+                  const display =
+                    update.sessionUpdate === "user_message"
+                      ? acpContentBlockDisplayText(content)
+                      : acpContentBlockFullText(content);
                   return display === undefined ? [] : [display];
                 })
                 .join("\n");

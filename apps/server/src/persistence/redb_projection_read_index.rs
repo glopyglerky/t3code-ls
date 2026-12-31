@@ -12,9 +12,14 @@ pub(super) mod derived;
 #[path = "redb_projection_window_index.rs"]
 pub(crate) mod window;
 
+#[path = "redb_projection_message_index.rs"]
+mod message_index;
+pub(crate) use message_index::message_ordinals;
+
 const RELATIONSHIPS: &[&str] = &[
     "thread_id",
     "run_id",
+    "run_attempt_id",
     "node_id",
     "owner_node_id",
     "provider_thread_id",
@@ -329,6 +334,7 @@ async fn insert_entries(
         tx.put(key, encode(&witness)?).await?;
     }
     if name == ITEMS {
+        message_index::insert(tx, catalog, row).await?;
         let witness = item_ordinal(row)?;
         let key = ordinal_key(catalog, &witness);
         if let Some(previous) = tx.get(&key).await? {
@@ -369,10 +375,29 @@ pub(super) async fn replace(
         .as_deref()
         .map(decode)
         .transpose()?;
+    if let Some(state) = &state {
+        if ![1, 2, 3].contains(&state.version)
+            || state.table_index > SPECS.len()
+            || state.ready != (state.table_index == SPECS.len())
+        {
+            return Err(Error::IncompatibleStore);
+        }
+    }
     let strict = state.as_ref().is_some_and(|state| state.ready);
+    let legacy_queued = state.as_ref().is_some_and(|state| state.version == 1);
+    let legacy_attempt = state.as_ref().is_some_and(|state| state.version < 3);
     let old_order = if let Some(old) = old {
         let order = row_order(tx, catalog, name, &primary(name, old)?, true).await?;
-        window::remove(tx, catalog, name, old, order, strict).await?;
+        window::remove(
+            tx,
+            catalog,
+            name,
+            old,
+            order,
+            strict,
+            legacy_attempt || !strict,
+        )
+        .await?;
         for witness in entries(name, old, order)? {
             let key = index_key(catalog, &witness);
             match tx.get(&key).await? {
@@ -380,11 +405,17 @@ pub(super) async fn replace(
                     tx.delete(key).await?;
                     adjust_count(tx, catalog, &witness, false).await?;
                 }
-                None if !strict => (),
+                None if !strict
+                    || (legacy_queued && witness.column == "_queued_input_run")
+                    || (legacy_attempt && name == TURNS && witness.column == "run_attempt_id") =>
+                {
+                    ()
+                }
                 _ => return Err(Error::IncompatibleStore),
             }
         }
         if name == ITEMS {
+            message_index::remove(tx, catalog, old, strict && !legacy_attempt).await?;
             let witness = item_ordinal(old)?;
             let key = ordinal_key(catalog, &witness);
             match tx.get(&key).await? {
@@ -440,11 +471,14 @@ pub(crate) async fn is_prepared(session: &mut Session) -> Result<bool> {
     let Some(state) = state else {
         return Ok(false);
     };
-    if state.version != 1
+    if ![1, 2, 3].contains(&state.version)
         || state.table_index > SPECS.len()
         || state.ready != (state.table_index == SPECS.len())
     {
         return Err(Error::IncompatibleStore);
+    }
+    if state.version != 3 {
+        return Ok(false);
     }
     if state.ready {
         ready(session).await?;
@@ -453,6 +487,14 @@ pub(crate) async fn is_prepared(session: &mut Session) -> Result<bool> {
 }
 
 pub(crate) async fn ensure_ready(session: &mut Session) -> Result<()> {
+    if !table(&session.catalog, ITEMS)?
+        .columns
+        .iter()
+        .any(|column| column == "inline_work_output")
+    {
+        return Err(Error::IncompatibleStore);
+    }
+
     ready(session).await?;
     if !is_prepared(session).await? {
         return Err(invalid("projection read indexes are not prepared"));
@@ -723,18 +765,29 @@ impl Store {
         let mut state = match tx.get(&state_key).await? {
             Some(bytes) => decode::<ReadPreparation>(&bytes)?,
             None => ReadPreparation {
-                version: 1,
+                version: 3,
                 table_index: 0,
                 after: None,
                 indexed_rows: 0,
                 ready: false,
             },
         };
-        if state.version != 1
+        if ![1, 2, 3].contains(&state.version)
             || state.table_index > SPECS.len()
             || state.ready != (state.table_index == SPECS.len())
         {
             return Err(Error::IncompatibleStore);
+        }
+        if state.version != 3 {
+            // Revisit every row in bounded pages; insertion orders and existing
+            // witnesses remain intact and each entry increments its count once.
+            state = ReadPreparation {
+                version: 3,
+                table_index: 0,
+                after: None,
+                indexed_rows: 0,
+                ready: false,
+            };
         }
         if state.ready {
             tx.rollback().await?;

@@ -16,6 +16,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -202,6 +203,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.failedChecks.join("\n") === right.failedChecks.join("\n") &&
     left.passed === right.passed &&
     left.passedChecks.join("\n") === right.passedChecks.join("\n") &&
+    // Absence is a legacy baseline, distinct from a known empty required gate.
+    left.passedRequiredChecks?.join("\n") === right.passedRequiredChecks?.join("\n") &&
     (left.owedChecks ?? []).join("\n") === (right.owedChecks ?? []).join("\n") &&
     (left.awaitingApproval ?? []).join("\n") === (right.awaitingApproval ?? []).join("\n") &&
     (left.approvalAnnounced ?? false) === (right.approvalAnnounced ?? false) &&
@@ -230,6 +233,11 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
+  // A quiet owner still records advisory results. Explicit completion feeds can opt back in.
+  const actionableOnly = yield* Config.Boolean("T3CODE_PR_WATCH_ACTIONABLE_ONLY").pipe(
+    Config.withDefault(true),
+    Effect.orDie,
+  );
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -684,7 +692,9 @@ export const make = Effect.gen(function* () {
       remarks: fingerprint?.remarks ?? null,
     });
     yield* eachTarget(group, (target) => {
-      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now, {
+        actionableOnly,
+      });
       if (report.changes.length > 0) {
         const wake = {
           ...pullRequestWatchMessage({

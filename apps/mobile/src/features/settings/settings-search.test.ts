@@ -64,6 +64,14 @@ describe("filterSettingsSections", () => {
     expect(visible(query)).toEqual(expected);
   });
 
+  it.each(["expire old tool output", "delete old tool calls", "retention"])(
+    "finds the Labs retention setting by %s",
+    (query) => {
+      const labs = [{ rows: [{ id: "SettingsLabs", label: "Labs" }] }];
+      expect(filterSettingsSections(labs, query)).toEqual(labs);
+    },
+  );
+
   it("drops sections that start empty", () => {
     expect(filterSettingsSections([{ rows: [] }, ...SECTIONS], "").length).toBe(SECTIONS.length);
   });

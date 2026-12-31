@@ -691,6 +691,8 @@ export const make = Effect.gen(function* () {
         });
       }
       const recoveredNonterminalRunIds = new Set(runs.map((run) => run.id));
+      // Only work actually interrupted by this restart counts as activity.
+      const cutRunEventCount = events.length;
       const cancelledStaleNodeIds = new Set<string>();
       for (const item of projection.turnItems ?? []) {
         if (item.runId !== null && recoveredNonterminalRunIds.has(item.runId)) {
@@ -884,7 +886,9 @@ export const make = Effect.gen(function* () {
             threadId: projection.thread.id,
             commandType: "provider-runtime.reconcile",
             acceptedAt: now,
-            events,
+            events: events.map((event, index) =>
+              index < cutRunEventCount ? event : { ...event, cleanup: true as const },
+            ),
             effects,
             cancelUnsettledEffects: {
               effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
@@ -972,6 +976,14 @@ export const make = Effect.gen(function* () {
       );
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
+    }
+    // After the loop: a live thread sharing a session reads whether it was open.
+    if (trigger === "startup") {
+      yield* projections.endDeletedThreadProviderWork.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to end the provider work of deleted threads", { cause }),
+        ),
+      );
     }
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(

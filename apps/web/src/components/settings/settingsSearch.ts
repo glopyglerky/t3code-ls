@@ -532,6 +532,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["beta alpha simlock callstack simulator emulator ios android pool lease gateway"],
   },
   {
+    id: "expire-tool-output",
+    title: "Expire old tool output",
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: ["delete old tool calls storage retention database omdb cleanup"],
+  },
+  {
     id: "worktree-fast-checkout",
     title: "Fast worktree checkout",
     to: "/settings/labs",

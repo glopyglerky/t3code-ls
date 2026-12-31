@@ -36,6 +36,11 @@ const isFailedCheck = (check: PullRequestCheck) =>
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
 
+/** The reactor selects its wake policy. Direct evaluators retain the full change feed. */
+export interface PullRequestWatchPolicy {
+  readonly actionableOnly?: boolean;
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
@@ -50,6 +55,7 @@ export function evaluatePullRequestWatch(
   >,
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
+  policy: PullRequestWatchPolicy = {},
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
   // A read without a head says nothing about pushes, so it keeps the last known one.
@@ -61,6 +67,7 @@ export function evaluatePullRequestWatch(
   let failedChecks = headMoved ? [] : watch.failedChecks;
   let passed = headMoved ? false : watch.passed;
   let passedChecks = headMoved ? [] : watch.passedChecks;
+  let passedRequiredChecks = headMoved ? [] : watch.passedRequiredChecks;
   let owedChecks = headMoved ? [] : (watch.owedChecks ?? []);
   let awaitingApproval = headMoved ? [] : (watch.awaitingApproval ?? []);
   let approvalAnnounced = headMoved ? false : (watch.approvalAnnounced ?? false);
@@ -74,9 +81,11 @@ export function evaluatePullRequestWatch(
   const awaiting = checks.filter((check) => check.status === "action-required");
   if (checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.
-    checksPending = checks.some((check) => check.status === "pending");
+    checksPending =
+      checks.some((check) => check.status === "pending") ||
+      (checksBaseline && unread && watch.checksPending === true);
     const newlyFailed = failed.filter((check) => !failedChecks.includes(check.name));
-    if (!checksBaseline && newlyFailed.length > 0) {
+    if ((!checksBaseline || watch.checksPending === true) && newlyFailed.length > 0) {
       changes.push({ kind: "checks-failed", failed: newlyFailed });
     }
     if (!approvalAnnounced && awaiting.length > 0) {
@@ -124,12 +133,15 @@ export function evaluatePullRequestWatch(
   if (checks.length > 0 && !(unread && passedNow)) {
     const gateNames = gate.map((check) => check.name);
     const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
+    const gateFailed = gate.some(isFailedCheck);
     // Required checks can finish between sweeps; detect new names. With no required checks, ignore advisory gate growth.
-    const gateGrew = required.length > 0 && gateNames.some((name) => !told.includes(name));
+    const gateGrew =
+      required.length > 0 &&
+      gateNames.some((name) => !(passedRequiredChecks ?? told).includes(name));
     // Other checks still pending when required ones passed are owed one wake when all settle.
     // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
     const owed =
-      passedNow && passed
+      !gateFailed && told.length > 0
         ? checks
             .filter((check) => check.required !== true && owedChecks.includes(check.name))
             .map((check) => check.name)
@@ -138,9 +150,13 @@ export function evaluatePullRequestWatch(
       failed.length === 0 &&
       awaitingApproval.length === 0 &&
       checks.every((check) => check.status !== "pending");
-    owedChecks = owed;
-    if (passedNow && (!passed || gateGrew)) {
-      if (!checksBaseline) {
+    owedChecks = !gateFailed && told.length > 0 && awaitingApproval.length > 0 ? owedChecks : owed;
+    if (passedNow && (told.length === 0 || gateGrew)) {
+      // Stock keeps a pass told through reruns until a gate fails. Quiet owners only need
+      // the required gate becoming ready, never advisory completion.
+      const news =
+        !checksBaseline || (watch.checksPending === true && (required.length === 0 || settled));
+      if (news && (!policy.actionableOnly || required.length > 0)) {
         changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
       }
       owedChecks =
@@ -150,11 +166,24 @@ export function evaluatePullRequestWatch(
               .map((check) => check.name)
           : [];
     } else if (settled && owed.length > 0) {
-      changes.push({ kind: "checks-passed", count: checks.length, required: false });
+      if (!policy.actionableOnly) {
+        changes.push({ kind: "checks-passed", count: checks.length, required: false });
+      }
       owedChecks = [];
     }
     passed = passedNow;
-    passedChecks = passedNow ? gateNames : [];
+    passedChecks = gateFailed
+      ? []
+      : !passedNow
+        ? told
+        : required.length > 0
+          ? gateNames
+          : [...new Set([...told, ...gateNames])];
+    passedRequiredChecks = gateFailed
+      ? []
+      : passedNow
+        ? required.map((check) => check.name)
+        : passedRequiredChecks;
   }
 
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next
@@ -167,7 +196,7 @@ export function evaluatePullRequestWatch(
   let checksAwaitedSince = checks.length > 0 ? null : awaitedBefore;
   const awaitedMs = checksAwaitedSince === null ? 0 : now - Date.parse(checksAwaitedSince);
   if (!unread && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
-    if (detail.capabilities.checksAlwaysReport === true) {
+    if (!policy.actionableOnly && detail.capabilities.checksAlwaysReport === true) {
       changes.push({ kind: "no-checks", minutes: Math.round(awaitedMs / 60_000) });
     }
     checksAwaitedSince = null;
@@ -196,9 +225,10 @@ export function evaluatePullRequestWatch(
     ...atLatest.map((remark) => remark.id),
   ];
 
+  // Stock reports even an initial conflict: it can prevent the host from starting CI.
   // Like a failed check, a conflict a push did not resolve is news for the new head.
   const toldConflict = !headMoved && watch.conflicting;
-  if (watch.awaitingBaseline !== "all" && detail.mergeability === "conflicting" && !toldConflict) {
+  if (detail.mergeability === "conflicting" && !toldConflict) {
     changes.push({ kind: "conflicting" });
   }
   // "unknown" is a host still computing after a push; only a clean answer clears a conflict.
@@ -233,6 +263,7 @@ export function evaluatePullRequestWatch(
       failedChecks,
       passed,
       passedChecks,
+      ...(passedRequiredChecks !== undefined && { passedRequiredChecks }),
       owedChecks,
       awaitingApproval,
       approvalAnnounced,

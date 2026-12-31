@@ -26,6 +26,7 @@ const encodeProjectionApply = Effect.fnUntraced(function* (event: OrchestrationV
   const encoded = yield* encodeEvent(event);
   return {
     event_type: encoded.type,
+    ...(encoded.cleanup === true ? { cleanup: true } : {}),
     thread_id: encoded.threadId,
     occurred_at: encoded.occurredAt,
     payload_json: yield* encodeJson(encoded.payload),

@@ -282,7 +282,69 @@ function exercise({ sessions, links, transaction }) {
   });
 }
 
+// Imported sessions with a proof binding and unapproved Connect links must
+// never be reinterpreted as legacy bearer credentials, even after a restart.
+async function checkConnectIsolation() {
+  const target = await createFixture();
+  try {
+    const source = Path.join(target.root, "connect.sqlite");
+    const exported = Path.join(target.root, "connect.ndjson");
+    await createMigratedSqlite(source, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO auth_sessions
+          (session_id, subject, scopes, method, client_device_type, issued_at, expires_at, proof_key_thumbprint)
+          VALUES ('bound', 'owner', '["orchestration:read"]', 'bearer-access-token', 'unknown',
+            ${at}, ${future}, 'proof')`;
+        for (const [id, pending, denied] of [["pending", 1, 0], ["denied", 0, 1]]) {
+          yield* sql`INSERT INTO auth_pairing_links
+            (id, credential, method, scopes, subject, created_at, expires_at, proof_key_thumbprint,
+              requires_connect_approval, requested_client_json, connect_denied)
+            VALUES (${id}, ${"code:" + id}, 'one-time-token', '["orchestration:read","access:read"]',
+              'owner', ${at}, ${future}, 'proof', ${pending}, '{}', ${denied})`;
+        }
+      }),
+    );
+    exportSqliteState({ source, destination: exported });
+    nativeRequest(executable, target, "initialize", {
+      operation: "import_sqlite_application",
+      path: exported,
+    });
+    for (const kind of ["sqlite", "omdb"]) {
+      await withServices(kind, source, ({ sessions, links }) =>
+        Effect.gen(function* () {
+          Assert.ok(Option.isNone(yield* sessions.getById({ sessionId: "bound" })));
+          Assert.deepEqual(yield* sessions.listActive({ now, connectedSessionIds: ["bound"] }), []);
+          Assert.deepEqual(yield* links.listActive({ now }), []);
+          for (const id of ["pending", "denied"]) {
+            Assert.ok(Option.isNone(yield* links.getByCredential({ credential: "code:" + id })));
+            Assert.ok(Option.isNone(yield* links.consumeAvailable(consume(id))));
+          }
+          Assert.equal(yield* links.revoke({ id: "pending", revokedAt: now }), true);
+        }), target);
+    }
+    const sqlRows = await withSqlite(source, (sql) =>
+      sql`SELECT id, connect_denied, consumed_at FROM auth_pairing_links ORDER BY id`,
+    );
+    Assert.deepEqual(normalized(sqlRows), ["denied", "pending"].map((id) => ({
+      id, connect_denied: 1, consumed_at: null,
+    })));
+    await withNative(executable, target, (client) =>
+      Effect.gen(function* () {
+        for (const id of ["denied", "pending"]) {
+          const row = yield* client.get("auth_pairing_links", [{ type: "text", value: id }]);
+          Assert.deepEqual(row.connect_denied, { type: "integer", value: "1" });
+          Assert.deepEqual(row.consumed_at, { type: "null" });
+        }
+      }),
+    );
+    checks.push("Legacy SQLite and native adapters exclude proof-bound sessions and pending or denied Connect links. Revocation records denial without consuming the link.");
+  } finally {
+    await target.close();
+  }
+}
+
 try {
+  await checkConnectIsolation();
   const source = Path.join(fixture.root, "source.sqlite");
   const sqlitePath = Path.join(fixture.root, "sqlite.sqlite");
   const upstreamPath = Path.join(fixture.root, "upstream.sqlite");

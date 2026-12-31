@@ -880,6 +880,44 @@ const askSideChat = (
     });
   });
 
+it.effect("forking a deleted source stops at the last run its live fork shows", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parent = ThreadId.make("fork-deleted");
+    yield* createParent(parent);
+    const runs = [RunId.make("shown"), RunId.make("hidden")] as const;
+    for (const [index, runId] of runs.entries()) {
+      yield* writeParentRun({
+        threadId: parent,
+        runId,
+        ordinal: index + 1,
+        status: "completed",
+        text: runId,
+        stable: true,
+      });
+    }
+    const fork = (target: string, runId: RunId) =>
+      orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make(`fork:${target}`),
+        sourceThreadId: parent,
+        targetThreadId: ThreadId.make(target),
+        sourcePoint: { type: "run", runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    yield* fork("first", runs[0]);
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete:fork-parent"),
+      threadId: parent,
+    });
+    yield* fork("again", runs[0]);
+    const rejected = yield* fork("rejected", runs[1]).pipe(Effect.flip);
+    assert.include(String(rejected.cause), "was deleted");
+  }).pipe(Effect.provide(forkCases[0]!.layer)),
+);
+
 it.effect("resolves an explicit checkpoint fork to its source run", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

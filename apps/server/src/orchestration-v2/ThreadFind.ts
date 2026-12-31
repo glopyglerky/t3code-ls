@@ -38,7 +38,7 @@ interface FindPayload extends FindRow {
   readonly type: OrchestrationV2TurnItem["type"];
   readonly emptyText: boolean;
 }
-interface FindDocument extends FindRow {
+interface FindDocument {
   readonly entryId: string;
   readonly runId: OrchestrationV2TurnItem["runId"];
   readonly count: number;
@@ -47,7 +47,7 @@ type CompletedScans = Map<
   string,
   {
     sequence: number;
-    documents: readonly FindDocument[];
+    navigation: ReturnType<typeof buildNavigation>;
     sourceThreadIds: readonly ThreadId[];
   }
 >;
@@ -98,10 +98,6 @@ function parseText(key: TextKey): readonly string[] {
 
 function documentFor(row: OrchestrationV2ProjectedTurnItem, count: number): FindDocument {
   return {
-    position: row.position,
-    visibility: row.visibility,
-    sourceThreadId: row.sourceThreadId,
-    sourceItemId: row.sourceItemId,
     entryId:
       row.item.type === "user_message" || row.item.type === "assistant_message"
         ? row.item.messageId
@@ -115,18 +111,38 @@ function countSegments(segments: readonly string[], query: string) {
   return segments.reduce((sum, text) => sum + countThreadSearchOccurrences(text, query), 0);
 }
 
-function selectMatch(
-  documents: readonly FindDocument[],
+type NavigationEntry = NonNullable<OrchestrationV2SearchThreadResult["navigation"]>[number];
+
+function buildNavigation(documents: readonly FindDocument[]) {
+  // Each row points at its first occurrence, including empty reading anchors.
+  // Only positive rows can be selected. Store their row numbers in order so
+  // the next/previous window never has to cross a long gap of empty rows.
+  const starts = new Float64Array(documents.length);
+  const hits = new Uint32Array(documents.length);
+  let totalMatches = 0;
+  let hitCount = 0;
+  for (let row = 0; row < documents.length; row++) {
+    const count = documents[row]!.count;
+    starts[row] = totalMatches;
+    if (count === 0) continue;
+    hits[hitCount++] = row;
+    totalMatches += count;
+  }
+  return { documents, starts, hits, hitCount, totalMatches };
+}
+
+function resultForSelection(
+  scan: ReturnType<typeof buildNavigation>,
   input: Pick<OrchestrationV2SearchThreadInput, "index" | "start" | "offset">,
-) {
-  const totalMatches = documents.reduce((sum, doc) => sum + doc.count, 0);
+  snapshotSequence: number,
+): OrchestrationV2SearchThreadResult {
+  const { documents, starts, hits, hitCount, totalMatches } = scan;
   let requestedIndex = input.index ?? 0;
   if (input.index === undefined && input.start) {
-    const startIndex = documents.findIndex((doc) => doc.entryId === input.start?.entryId);
-    if (startIndex >= 0) {
-      requestedIndex =
-        documents.slice(0, startIndex).reduce((sum, doc) => sum + doc.count, 0) +
-        Math.min(input.start.occurrence, documents[startIndex]!.count);
+    const { entryId, occurrence } = input.start;
+    const row = documents.findIndex((document) => document.entryId === entryId);
+    if (row >= 0) {
+      requestedIndex = starts[row]! + Math.min(occurrence, documents[row]!.count);
       if (requestedIndex >= totalMatches) requestedIndex = 0;
     }
   }
@@ -134,46 +150,42 @@ function selectMatch(
     input.index === undefined && totalMatches > 0
       ? (((requestedIndex + (input.offset ?? 0)) % totalMatches) + totalMatches) % totalMatches
       : Math.min(requestedIndex, Math.max(0, totalMatches - 1));
-  let occurrence = activeIndex;
-  for (const document of documents) {
-    if (occurrence < document.count) return { totalMatches, activeIndex, document, occurrence };
-    occurrence -= document.count;
-  }
-  return { totalMatches, activeIndex, document: null, occurrence: 0 };
-}
 
-function resultForSelection(
-  selected: ReturnType<typeof selectMatch>,
-  documents: readonly FindDocument[],
-  snapshotSequence: number,
-): OrchestrationV2SearchThreadResult {
-  let startIndex = 0;
-  const entries = documents.flatMap(({ entryId, runId, count }) => {
-    const entry = { entryId, runId, count, startIndex };
-    startIndex += count;
-    return count > 0 ? [entry] : [];
-  });
-  const selectedEntry = entries.findIndex((entry) => entry.entryId === selected.document?.entryId);
-  const navigation =
-    entries.length <= 17
-      ? entries
-      : Array.from(
-          { length: 17 },
-          (_, i) => entries[(selectedEntry + i - 8 + entries.length) % entries.length]!,
-        );
+  let low = 0;
+  let high = hitCount;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (starts[hits[mid]!]! <= activeIndex) low = mid + 1;
+    else high = mid;
+  }
+  const selectedRow = low > 0 ? hits[low - 1]! : -1;
+  const selected = selectedRow < 0 ? undefined : documents[selectedRow];
+  let first = 0;
+  if (hitCount > 17 && selected) {
+    // The first matching row with this display ID anchors the window,
+    // even if the selected occurrence belongs to another run.
+    let center = 0;
+    while (center < low - 1 && documents[hits[center]!]!.entryId !== selected.entryId) center++;
+    first = center + hitCount - 8;
+  }
+  const navigation: NavigationEntry[] = [];
+  for (let i = 0; i < Math.min(hitCount, 17); i++) {
+    const row = hits[(first + i) % hitCount]!;
+    const { entryId, runId, count } = documents[row]!;
+    navigation.push({ entryId, runId, count, startIndex: starts[row]! });
+  }
   return {
     snapshotSequence,
-    totalMatches: selected.totalMatches,
-    activeIndex: selected.activeIndex,
+    totalMatches,
+    activeIndex,
     navigation,
-    match:
-      selected.document === null
-        ? null
-        : {
-            entryId: selected.document.entryId,
-            runId: selected.document.runId,
-            occurrence: selected.occurrence,
-          },
+    match: selected
+      ? {
+          entryId: selected.entryId,
+          runId: selected.runId,
+          occurrence: activeIndex - starts[selectedRow]!,
+        }
+      : null,
   };
 }
 
@@ -323,10 +335,9 @@ export const makeThreadFindWithRows = Effect.fn("makeThreadFindWithRows")(functi
       });
       const cached = scans.get(cacheKey);
       if (cached && cached.sequence === (yield* rows.revision(cached.sourceThreadIds))) {
-        const selected = selectMatch(cached.documents, input);
         scans.delete(cacheKey);
         scans.set(cacheKey, cached);
-        return { result: resultForSelection(selected, cached.documents, cached.sequence) };
+        return { result: resultForSelection(cached.navigation, input, cached.sequence) };
       }
       const index = yield* readIndex(threadId);
       const sourceThreadIds = [...new Set([threadId, ...index.map((row) => row.sourceThreadId)])];
@@ -441,14 +452,14 @@ export const makeThreadFindWithRows = Effect.fn("makeThreadFindWithRows")(functi
         });
         const finish = Effect.gen(function* () {
           for (const row of rows) yield* count(row);
-          const ordered = rows.map((row) => documents.get(row.position)!);
+          const navigation = buildNavigation(rows.map((row) => documents.get(row.position)!));
           scans.delete(cacheKey);
-          scans.set(cacheKey, { sequence, documents: ordered, sourceThreadIds });
+          scans.set(cacheKey, { sequence, navigation, sourceThreadIds });
           if (scans.size > 8) {
             const oldest = scans.keys().next().value;
             if (oldest !== undefined) scans.delete(oldest);
           }
-          return resultForSelection(selectMatch(ordered, input), ordered, sequence);
+          return resultForSelection(navigation, input, sequence);
         });
         if (input.index !== undefined || (input.offset ?? 0) !== 0)
           return Stream.fromEffect(finish);

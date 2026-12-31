@@ -24,9 +24,38 @@ export function LabsSettingsPanel() {
         <LinkedEnvironmentsRow />
         <PromptSuggestionsRow />
         <SimlockHostsRow />
+        <ToolRetentionRow />
         <FastWorktreeCheckoutRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function ToolRetentionRow() {
+  const { scope, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  if (
+    scope.kind === "project" || scope.kind === "checkout" ||
+    !connectedEnvironments.some(
+      (environment) => environment.serverConfig?.environment.capabilities.deleteOldToolCalls === true,
+    )
+  ) return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("expire-tool-output")}
+      settingKeys={["deleteOldToolCalls"]}
+      description="On supported OMDB hosts with at least 1 GiB of history, permanently expire large outputs of successful commands and file reads after 30 idle days, 2 idle days for subagents, or 2 days after compaction. Messages and action summaries stay."
+      control={
+        <ScopedSwitch
+          settingKeys={["deleteOldToolCalls"]}
+          checked={settings.deleteOldToolCalls}
+          onCheckedChange={(checked) => updateSettings({ deleteOldToolCalls: Boolean(checked) })}
+          aria-label="Expire old tool output"
+        />
+      }
+    />
   );
 }
 

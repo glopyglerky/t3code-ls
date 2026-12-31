@@ -1,4 +1,4 @@
-//! Exclusive, bounded upgrades from the exact schema-80 and schema-88 histories.
+//! Exclusive, bounded upgrades from exact schema-80, 88, 89, 91, 92 and 93 histories.
 //! Staging never changes the source
 //! generation. Retry clears the candidate and copies the current source again,
 //! including writes an older executable may have made after an interrupted run.
@@ -50,7 +50,11 @@ fn lineage_89_key(target: &ApplicationCatalog) -> Vec<u8> {
 fn target_89(source: &ApplicationCatalog, current: &Definition) -> ApplicationCatalog {
     ApplicationCatalog {
         generation: request_digest(&json!([
-            "native-schema-upgrade-88-89",
+            if current.migrations.len() == 91 {
+                "native-schema-upgrade-to-91"
+            } else {
+                "native-schema-upgrade-88-89"
+            },
             source.generation,
             current.schema
         ])),
@@ -61,10 +65,166 @@ fn target_89(source: &ApplicationCatalog, current: &Definition) -> ApplicationCa
     }
 }
 
+fn lineage_91_key(target: &ApplicationCatalog) -> Vec<u8> {
+    store_key(&format!(
+        "application/generation/{}/metadata/native-schema-upgrade-to-91",
+        target.generation
+    ))
+}
+
+pub(super) fn definition_89() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-89.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let current = definition_91()?;
+    if previous.format != 1
+        || previous.migrations.len() != 89
+        || current.migrations.len() != 91
+        || current.migrations[..89] != previous.migrations
+        || current.migrations[89].id != "90"
+        || current.migrations[89].name != "AuthConnectDevices"
+        || current.migrations[90].id != "91"
+        || current.migrations[90].name != "AuthConnectDeniedRequests"
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+
+pub(super) fn definition_91() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-91.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let current = definition_92()?;
+    if previous.format != 1
+        || previous.migrations.len() != 91
+        || current.migrations.len() != 92
+        || current.migrations[..91] != previous.migrations
+        || current.migrations[91].id != "92"
+        || current.migrations[91].name != "QueuedTurnInputIndexJsonValid"
+        || current.schema != previous.schema
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+
+pub(super) fn definition_92() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-92.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let next = definition_93()?;
+    if previous.format != 1
+        || previous.migrations.len() != 92
+        || next.migrations[..92] != previous.migrations
+        || next.schema != previous.schema
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+fn definition_93() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-93.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let current = definition_94()?;
+    if previous.format != 1
+        || previous.migrations.len() != 93
+        || current.migrations.len() != 94
+        || current.migrations[..93] != previous.migrations
+        || current.schema != previous.schema
+        || previous.migrations[92].id != "93"
+        || previous.migrations[92].name != "ProviderTurnAttemptIndex"
+        || current.migrations[93].id != "94"
+        || current.migrations[93].name != "TurnItemMessageOrdinalIndex"
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+pub(super) fn definition_94() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-94.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let next = definition_95()?;
+    let mut shape = previous.schema.clone();
+    let items = shape
+        .tables
+        .iter_mut()
+        .find(|t| t.name == ITEMS)
+        .ok_or(Error::IncompatibleStore)?;
+    items.columns.push("inline_work_output".into());
+    if previous.format != 1
+        || previous.migrations.len() != 94
+        || next.migrations[..94] != previous.migrations
+        || shape != next.schema
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+fn definition_95() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-95.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let current = definition()?;
+    if previous.format != 1
+        || previous.migrations.len() != 95
+        || current.migrations.len() != 96
+        || current.migrations[..95] != previous.migrations
+        || current.schema != previous.schema
+        || previous.migrations[94].id != "95"
+        || previous.migrations[94].name != "TurnItemInlineWorkOutput"
+        || current.migrations[95].id != "96"
+        || current.migrations[95].name != "RepairStaleTitleRegeneration"
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+#[path = "redb_schema_batch.rs"]
+mod batch;
+pub(super) use batch::batch_lineage_key;
+
+fn lineage_94_key(target: &ApplicationCatalog) -> Vec<u8> {
+    store_key(&format!(
+        "application/generation/{}/metadata/native-index-upgrade-92-94",
+        target.generation
+    ))
+}
+fn target_94(source: &ApplicationCatalog, current: &Definition) -> ApplicationCatalog {
+    let mut target = source.clone();
+    target.generation = request_digest(&json!([
+        "native-index-upgrade-92-94",
+        source.generation,
+        current.schema
+    ]));
+    target.schema = current.schema.clone();
+    target
+}
+
+fn lineage_92_key(target: &ApplicationCatalog) -> Vec<u8> {
+    store_key(&format!(
+        "application/generation/{}/metadata/native-index-upgrade-91-92",
+        target.generation
+    ))
+}
+
+fn target_92(source: &ApplicationCatalog, current: &Definition) -> ApplicationCatalog {
+    let mut target = source.clone();
+    target.generation = request_digest(&json!([
+        "native-index-upgrade-91-92",
+        source.generation,
+        current.schema
+    ]));
+    target.schema = current.schema.clone();
+    target
+}
+
 fn definition_88() -> Result<Definition> {
     let previous: Definition = serde_json::from_str(include_str!("omdb-schema-88.json"))
         .map_err(|_| Error::IncompatibleStore)?;
-    let current = definition()?;
+    let current = definition_89()?;
     if previous.format != 1
         || previous.migrations.len() != 88
         || current.migrations.len() != 89
@@ -105,7 +265,11 @@ async fn validate_80_lineage(
     .map_err(|_| Error::IncompatibleStore)?;
     let previous = previous_definition()?;
     let intermediate = definition_88()?;
-    let current = definition()?;
+    let current = if catalog.schema == intermediate.schema {
+        definition_89()?
+    } else {
+        definition_91()?
+    };
     if lineage.version != 1
         || lineage.source.generation != imported_generation
         || lineage.source.schema != previous.schema
@@ -123,8 +287,10 @@ async fn validate_80_lineage(
     validate_history(tx, &lineage.source, &previous.migrations).await?;
     let actual = history(tx, catalog, current.migrations.len()).await?;
     // Omdb inspects the immutable receipt before taking its exclusive upgrade
-    // handle. Exactly the retained 88 target and the current 89 target are valid.
-    if actual != intermediate.migrations && actual != current.migrations {
+    // handle. Schema 88 and 89 differ only in their read indexes.
+    if actual != current.migrations
+        && !(current.migrations.len() == 89 && actual == intermediate.migrations)
+    {
         return Err(Error::IncompatibleStore);
     }
     Ok(())
@@ -169,26 +335,170 @@ pub(crate) async fn validate_import_lineage(
     imported_generation: &str,
     imported_table_count: u64,
 ) -> Result<()> {
+    if batch::validate_lineage(tx, catalog, imported_generation, imported_table_count).await? {
+        return Ok(());
+    }
+    validate_through_94(tx, catalog, imported_generation, imported_table_count).await
+}
+
+async fn validate_through_94(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    imported_generation: &str,
+    imported_table_count: u64,
+) -> Result<()> {
+    if let Some(bytes) = tx.get(&lineage_94_key(catalog)).await? {
+        let lineage: ImportLineage =
+            serde_json::from_slice(&bytes).map_err(|_| Error::IncompatibleStore)?;
+        let previous = definition_92()?;
+        let next = definition_93()?;
+        let current = definition_94()?;
+        let mut expected = target_94(&lineage.source, &current);
+        allow_later_activation(&mut expected, catalog);
+        if lineage.version != 1
+            || lineage.source.schema != previous.schema
+            || lineage.source.generation == catalog.generation
+            || expected != *catalog
+        {
+            return Err(Error::IncompatibleStore);
+        }
+        validate_history(tx, catalog, &current.migrations).await?;
+        let prior = history(tx, &lineage.source, 93).await?;
+        if prior != previous.migrations && prior != next.migrations {
+            return Err(Error::IncompatibleStore);
+        }
+        for key in [
+            lineage_key as fn(&ApplicationCatalog) -> Vec<u8>,
+            lineage_89_key,
+            lineage_91_key,
+            lineage_92_key,
+        ] {
+            if tx.get(&key(catalog)).await? != tx.get(&key(&lineage.source)).await? {
+                return Err(Error::IncompatibleStore);
+            }
+        }
+        if lineage.source.generation == imported_generation {
+            if previous.schema.tables.len() as u64 != imported_table_count {
+                return Err(Error::IncompatibleStore);
+            }
+            return Ok(());
+        }
+        return validate_through_92(
+            tx,
+            &lineage.source,
+            imported_generation,
+            imported_table_count,
+        )
+        .await;
+    }
+    validate_through_92(tx, catalog, imported_generation, imported_table_count).await
+}
+
+async fn validate_through_92(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    imported_generation: &str,
+    imported_table_count: u64,
+) -> Result<()> {
+    if let Some(bytes) = tx.get(&lineage_92_key(catalog)).await? {
+        let lineage: ImportLineage =
+            serde_json::from_slice(&bytes).map_err(|_| Error::IncompatibleStore)?;
+        let previous = definition_91()?;
+        let current = definition_92()?;
+        let mut expected = target_92(&lineage.source, &current);
+        allow_later_activation(&mut expected, catalog);
+        if lineage.version != 1
+            || lineage.source.schema != previous.schema
+            || lineage.source.generation == catalog.generation
+            || expected != *catalog
+        {
+            return Err(Error::IncompatibleStore);
+        }
+        validate_history(tx, catalog, &current.migrations).await?;
+        validate_history(tx, &lineage.source, &previous.migrations).await?;
+        // Copied predecessor receipts are immutable witnesses, not alternate
+        // attacker-selected routes around the fixed predecessor chain.
+        for key in [
+            lineage_key as fn(&ApplicationCatalog) -> Vec<u8>,
+            lineage_89_key,
+            lineage_91_key,
+        ] {
+            if tx.get(&key(catalog)).await? != tx.get(&key(&lineage.source)).await? {
+                return Err(Error::IncompatibleStore);
+            }
+        }
+        if lineage.source.generation == imported_generation {
+            if previous.schema.tables.len() as u64 != imported_table_count {
+                return Err(Error::IncompatibleStore);
+            }
+            return Ok(());
+        }
+        return validate_through_91(
+            tx,
+            &lineage.source,
+            imported_generation,
+            imported_table_count,
+        )
+        .await;
+    }
+    validate_through_91(tx, catalog, imported_generation, imported_table_count).await
+}
+
+async fn validate_through_91(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    imported_generation: &str,
+    imported_table_count: u64,
+) -> Result<()> {
+    // At most one Connect transition precedes the existing fixed lineage.
+    // Never follow a user-selected chain of generation names.
+    if let Some(bytes) = tx.get(&lineage_91_key(catalog)).await? {
+        let lineage: ImportLineage =
+            serde_json::from_slice(&bytes).map_err(|_| Error::IncompatibleStore)?;
+        let source = &lineage.source;
+        let current = definition_91()?;
+        let v89 = definition_89()?;
+        let mut expected = target_89(source, &current);
+        allow_later_activation(&mut expected, catalog);
+        if lineage.version != 1
+            || source.event_layout.is_some()
+            || source.schema != v89.schema
+            || source.generation == catalog.generation
+            || expected != *catalog
+        {
+            return Err(Error::IncompatibleStore);
+        }
+        validate_history(tx, catalog, &current.migrations).await?;
+        let prior = history(tx, source, v89.migrations.len()).await?;
+        if prior != v89.migrations && prior != definition_88()?.migrations {
+            return Err(Error::IncompatibleStore);
+        }
+        if source.generation == imported_generation {
+            if source.schema.tables.len() as u64 != imported_table_count {
+                return Err(Error::IncompatibleStore);
+            }
+            return Ok(());
+        }
+        return validate_through_89(tx, source, imported_generation, imported_table_count).await;
+    }
+    validate_through_89(tx, catalog, imported_generation, imported_table_count).await
+}
+
+async fn validate_through_89(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    imported_generation: &str,
+    imported_table_count: u64,
+) -> Result<()> {
     let Some(bytes) = tx.get(&lineage_89_key(catalog)).await? else {
         return validate_80_lineage(tx, catalog, imported_generation, imported_table_count).await;
     };
     let lineage: ImportLineage =
         serde_json::from_slice(&bytes).map_err(|_| Error::IncompatibleStore)?;
     let previous = definition_88()?;
-    let current = definition()?;
+    let current = definition_89()?;
     let mut target = target_89(&lineage.source, &current);
-    // Activation can change after the import upgrade. The active generation
-    // identity verifies that change independently of the historical lineage.
-    if let Some(binding) = &catalog.forward_service_activation_v1
-        && target.forward_service_activation_v1.is_none()
-        && target
-            .prepared_service_activation_v1
-            .as_ref()
-            .is_none_or(|seal| seal.update_id == binding.update_id)
-    {
-        target.prepared_service_activation_v1 = None;
-        target.forward_service_activation_v1 = Some(binding.clone());
-    }
+    allow_later_activation(&mut target, catalog);
     if lineage.version != 1
         || lineage.source.schema != previous.schema
         || *catalog != target
@@ -215,8 +525,25 @@ pub(crate) async fn validate_import_lineage(
         .await
     }
 }
+fn allow_later_activation(target: &mut ApplicationCatalog, catalog: &ApplicationCatalog) {
+    // Activation can change after the import upgrade. The active generation
+    // identity verifies that change independently of the historical lineage.
+    if let Some(binding) = &catalog.forward_service_activation_v1
+        && target.forward_service_activation_v1.is_none()
+        && target
+            .prepared_service_activation_v1
+            .as_ref()
+            .is_none_or(|seal| seal.update_id == binding.update_id)
+    {
+        target.prepared_service_activation_v1 = None;
+        target.forward_service_activation_v1 = Some(binding.clone());
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Stage {
+    Links,
+    Sessions,
     Clear,
     Copy,
     Messages,
@@ -227,6 +554,8 @@ enum Stage {
 impl Stage {
     fn table(self) -> Option<&'static str> {
         match self {
+            Self::Links => Some("auth_pairing_links"),
+            Self::Sessions => Some("auth_sessions"),
             Self::Messages => Some(MESSAGES),
             Self::Projects => Some(PROJECTS),
             Self::ProjectEvents => Some(EVENTS),
@@ -247,6 +576,21 @@ async fn transform(
     let name = stage.table().ok_or(Error::IncompatibleStore)?;
     let old = decode_row(source, table(source, name)?, key, bytes)?;
     match stage {
+        Stage::Links | Stage::Sessions => {
+            let mut row = old.row;
+            if matches!(stage, Stage::Links) {
+                row.insert("requires_connect_approval".into(), int_cell(0));
+                row.insert("requested_client_json".into(), nullable_cell(None));
+                row.insert("connect_denied".into(), int_cell(0));
+            } else {
+                row.insert("proof_key_thumbprint".into(), nullable_cell(None));
+            }
+            tx.put(
+                row_key(&target.generation, name, &old.key)?,
+                encode_row(&ApplicationRow { key: old.key, row })?,
+            )
+            .await?;
+        }
         Stage::Messages => {
             let raw = text(&old.row, "payload_json")?;
             // Like migration 81, malformed noncitation payloads remain auditable.
@@ -325,6 +669,66 @@ async fn transform(
 }
 
 impl Store {
+    pub(super) async fn upgrade_application_indexes(
+        &self,
+        mut source: ApplicationCatalog,
+        current: Definition,
+    ) -> Result<BootstrapResult> {
+        if self.application_migrations().await? == definition_91()?.migrations {
+            self.upgrade_application_91(source, definition_92()?)
+                .await?;
+            source = decode_catalog(
+                &self
+                    .db
+                    .read(&schema_key())
+                    .await?
+                    .ok_or(Error::IncompatibleStore)?,
+            )?;
+        }
+        let history = self.application_migrations().await?;
+        let previous = definition_92()?;
+        if source.schema != previous.schema
+            || (history != previous.migrations && history != definition_93()?.migrations)
+        {
+            return Err(Error::IncompatibleStore);
+        }
+        self.db.require_exclusive()?;
+        let target = target_94(&source, &current);
+        for stage in [Stage::Clear, Stage::Copy] {
+            self.upgrade_stage(&source, &target, stage).await?;
+        }
+        let lineage = lineage_94_key(&target);
+        self.publish_upgrade(source, target, current.migrations, history.len(), lineage)
+            .await
+    }
+
+    pub(super) async fn upgrade_application_91(
+        &self,
+        source: ApplicationCatalog,
+        current: Definition,
+    ) -> Result<BootstrapResult> {
+        let previous = definition_91()?;
+        if source.schema != previous.schema
+            || self.application_migrations().await? != previous.migrations
+        {
+            return Err(Error::IncompatibleStore);
+        }
+        self.db.require_exclusive()?;
+        let target = target_92(&source, &current);
+        for stage in [Stage::Clear, Stage::Copy] {
+            self.upgrade_stage(&source, &target, stage).await?;
+        }
+        let lineage = lineage_92_key(&target);
+        self.publish_upgrade(
+            source,
+            target,
+            current.migrations,
+            previous.migrations.len(),
+            lineage,
+        )
+        .await
+    }
+
     async fn upgrade_batch(
         &self,
         source: &ApplicationCatalog,
@@ -445,6 +849,11 @@ impl Store {
         ] {
             self.upgrade_stage(&source, &target, stage).await?;
         }
+        if current.migrations.len() == 91 {
+            for stage in [Stage::Links, Stage::Sessions] {
+                self.upgrade_stage(&source, &target, stage).await?;
+            }
+        }
         let lineage = lineage_key(&target);
         self.publish_upgrade(
             source,
@@ -461,29 +870,32 @@ impl Store {
         source: ApplicationCatalog,
         current: Definition,
     ) -> Result<BootstrapResult> {
-        let previous = definition_88()?;
-        if source.schema != previous.schema
-            || self.application_migrations().await? != previous.migrations
+        let history = self.application_migrations().await?;
+        let v89 = definition_89()?;
+        if source.schema != v89.schema
+            || source.event_layout.is_some()
+            || !(history == definition_88()?.migrations
+                || (current.migrations.len() == 91 && history == v89.migrations))
         {
             return Err(Error::Invalid("Native application schema or migration history is unsupported by this build; the existing generation was retained".into()));
         }
         self.db.require_exclusive()?;
         let target = target_89(&source, &current);
-        // This transition changes indexes only. Copy all canonical rows, search
-        // identities and turn counts unchanged; rebuild read indexes in staging.
-        // An interrupted attempt is discarded before copying any newer 88 writes.
+        // Retry always starts from the current, still-serving source. All row
+        // rewrites happen in bounded batches before the catalog switch.
         for stage in [Stage::Clear, Stage::Copy] {
             self.upgrade_stage(&source, &target, stage).await?;
         }
-        let lineage = lineage_89_key(&target);
-        self.publish_upgrade(
-            source,
-            target,
-            current.migrations,
-            previous.migrations.len(),
-            lineage,
-        )
-        .await
+        let lineage = if current.migrations.len() == 91 {
+            for stage in [Stage::Links, Stage::Sessions] {
+                self.upgrade_stage(&source, &target, stage).await?;
+            }
+            lineage_91_key(&target)
+        } else {
+            lineage_89_key(&target)
+        };
+        self.publish_upgrade(source, target, current.migrations, history.len(), lineage)
+            .await
     }
 
     async fn publish_upgrade(

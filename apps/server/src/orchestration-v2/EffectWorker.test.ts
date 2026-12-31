@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -637,4 +638,25 @@ it.effect.each(["confirmed", "unconfirmed", "failed"] as const)(
         outcome === "confirmed" ? ["stop-child", "settle-child"] : ["stop-child"],
       );
     }),
+);
+
+it.effect("keeps bounded independent worker pools when every provider slot wedges", () =>
+  Effect.gen(function* () {
+    const claims = { turns: 0, control: 0, housekeeping: 0, titles: 0 };
+    const service = Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+      awaitWork: Effect.never,
+      awaitLane: () => Effect.never,
+      runOnce: (limits) =>
+        Effect.suspend(() => {
+          if (!limits?.lane) return Effect.die("lane missing");
+          claims[limits.lane]++;
+          return Effect.never;
+        }),
+    });
+    yield* EffectWorker.runDaemonWithOptions().pipe(Effect.provide(service), Effect.forkScoped);
+    yield* TestClock.adjust(1);
+    assert.deepEqual(claims, { turns: 20, control: 8, housekeeping: 4, titles: 3 });
+    yield* TestClock.adjust("90 seconds");
+    assert.deepEqual(claims, { turns: 64, control: 16, housekeeping: 8, titles: 3 });
+  }),
 );

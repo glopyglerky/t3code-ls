@@ -9,7 +9,6 @@ import {
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
-  ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { SemanticThreadLink } from "./DioxusThreadLink";
@@ -20,6 +19,8 @@ import {
   workEntryViewedImagePath,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
+  threadReadTarget,
+  turnItemOutputExpired,
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
@@ -38,7 +39,6 @@ import { useAssetUrls } from "../../assets/assetUrls";
 import { useThreadShell } from "../../state/entities";
 import {
   threadReadLabelPrefix,
-  threadReadTargetId,
   threadReadTargetTitle,
   workEntryDisplayLabel,
   workEntryReadOutput,
@@ -71,11 +71,12 @@ import {
 } from "./TimelineWorkEntryRow.logic";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
-  const rawThreadId = threadReadTargetId(entry);
-  const threadId = rawThreadId === null ? null : ThreadId.make(rawThreadId);
-  const shell = useThreadShell(threadId ? scopeThreadRef(environmentId, threadId) : null);
-  const title = threadReadTargetTitle(shell);
-  return threadId && title ? { threadId, title } : null;
+  const target = threadReadTarget(entry.structuredPayload, environmentId);
+  const shell = useThreadShell(
+    target ? scopeThreadRef(target.ref.environmentId, target.ref.threadId) : null,
+  );
+  const title = shell ? threadReadTargetTitle(shell) : target?.title;
+  return target && title ? { ...target.ref, title } : null;
 }
 
 export function threadReadLabel(label: string, target: ReturnType<typeof useThreadReadTarget>) {
@@ -335,8 +336,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
       : null;
-  const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
+  const projected = workEntry.projectedItem?.item;
+  const expired = projected !== undefined && turnItemOutputExpired(projected);
+  const viewedImagePath = expired ? null : workEntryViewedImagePath(workEntry);
   const skill =
     payload?.type === "dynamic_tool"
       ? claudeSkillInvocation(payload.toolName, payload.input)
@@ -375,13 +378,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             viewedImage ? viewedImagePath : null,
           )
       : null;
-  const plainOutputFetches =
+  const showPlainOutputDetail =
     plainOutput !== undefined &&
-    workEntry.projectedItem !== undefined &&
-    turnItemNeedsDetailFetch(workEntry.projectedItem.item);
+    projected !== undefined &&
+    (expired ||
+      turnItemNeedsDetailFetch(projected) ||
+      (projected.type === "dynamic_tool" && projected.output != null));
   const canExpandProjectedItem =
     plainOutput !== undefined
-      ? Boolean(plainOutput || viewedImage || workEntry.questionAnswer || plainOutputFetches)
+      ? Boolean(plainOutput || viewedImage || workEntry.questionAnswer || showPlainOutputDetail)
       : workEntry.projectedItem === undefined
         ? canExpand
         : isReasoning
@@ -477,7 +482,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               ) : threadLabel ? (
                 <ThreadReadLabel
                   label={threadLabel}
-                  environmentId={ctx.activeThreadEnvironmentId}
+                  environmentId={threadLabel.environmentId}
                   linked
                 />
               ) : (
@@ -556,6 +561,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             alt={viewedImage.alt}
             srcFragment={viewedImage.srcFragment}
             workspaceRoot={workspaceRoot}
+            knownSize={payload?.type === "dynamic_tool" ? payload.viewedImageDimensions : undefined}
             maxHeightRem={16}
             onImageExpand={onImageExpand}
           />
@@ -570,7 +576,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       !workEntry.questionAnswer &&
       canExpandProjectedItem &&
       (expandedBody ||
-        plainOutputFetches ||
+        showPlainOutputDetail ||
         (workEntry.projectedItem && plainOutput === undefined)) ? (
         <WorkLogDetails kind="panel">
           {workEntry.projectedItem && plainOutput === undefined ? (
@@ -589,7 +595,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               {expandedBody ? (
                 <pre className={toolCallExpandedBodyClassName}>{expandedBody}</pre>
               ) : null}
-              {plainOutputFetches && workEntry.projectedItem ? (
+              {showPlainOutputDetail && workEntry.projectedItem ? (
                 <FetchedToolOutput
                   onInitialOutputReady={onInitialOutputReady}
                   projectedItem={workEntry.projectedItem}

@@ -4116,7 +4116,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         yield* runtime.startTurn(turnInput(thread));
         const collected = yield* Fiber.join(events);
         const items = collected.flatMap((e) =>
-          e.type === "turn_item.updated" && e.turnItem.nativeItemRef?.nativeId === "call-image"
+          e.type === "turn_item.updated" &&
+          e.turnItem.nativeItemRef?.nativeId?.endsWith(":call-image")
             ? [e.turnItem]
             : [],
         );
@@ -4257,7 +4258,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           Stream.takeUntil(
             (e) =>
               e.type === "turn_item.updated" &&
-              e.turnItem.nativeItemRef?.nativeId === "call-image-gap" &&
+              e.turnItem.nativeItemRef?.nativeId?.endsWith(":call-image-gap") === true &&
               (source === "late-preview"
                 ? e.turnItem.type === "dynamic_tool" &&
                   toolOutputImages(e.turnItem.output).length > 0
@@ -4369,7 +4370,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         collected.some(
           (e) =>
             e.type === "turn_item.updated" &&
-            e.turnItem.nativeItemRef?.nativeId === "call-image-slow" &&
+            e.turnItem.nativeItemRef?.nativeId?.endsWith(":call-image-slow") &&
             e.turnItem.status === "completed",
         ),
       );
@@ -4443,7 +4444,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             (e) =>
               e.type === "turn_item.updated" &&
               e.turnItem.nativeItemRef?.nativeId ===
-                (owner === "root" ? tool.id : `${CHILD}:${tool.id}`) &&
+                (owner === "root"
+                  ? `${turnInput(thread).attemptId}:${tool.id}`
+                  : `${CHILD}:turn:1:tool:${tool.id}`) &&
               e.turnItem.status === "failed",
           ),
         );
@@ -4571,15 +4574,15 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.isFalse(
         items.some(
           (item) =>
-            item.type === "dynamic_tool" && item.nativeItemRef?.nativeId?.startsWith("call-todo-"),
+            item.type === "dynamic_tool" && item.nativeItemRef?.nativeId?.includes(":call-todo-"),
         ),
       );
       assert.deepInclude(
-        items.find((item) => item.nativeItemRef?.nativeId === "call-denied"),
+        items.find((item) => item.nativeItemRef?.nativeId?.endsWith(":call-denied")),
         { type: "dynamic_tool", status: "failed" },
       );
       assert.deepInclude(
-        items.find((item) => item.nativeItemRef?.nativeId === "call-malformed"),
+        items.find((item) => item.nativeItemRef?.nativeId?.endsWith(":call-malformed")),
         { type: "dynamic_tool", status: "completed" },
       );
     }),
@@ -5198,6 +5201,48 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("keeps repeated model call IDs distinct across attempts", () =>
+    Effect.gen(function* () {
+      const tool = {
+        sessionID: SESSION,
+        assistantMessageID: "msg_assistant",
+        id: "functions.shell:0",
+      };
+      const calls = [];
+      for (const attempt of ["first", "next"]) {
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.tool.input.started", { ...tool, name: "shell" }),
+          event("session.tool.called", {
+            ...tool,
+            name: "shell",
+            input: { command: "echo hi" },
+            executed: false,
+          }),
+          event("session.tool.success", { ...tool, content: [], metadata: {}, executed: false }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]);
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn({ ...turnInput(thread), attemptId: RunAttemptId.make(attempt) });
+        for (const e of yield* Fiber.join(events)) {
+          if (
+            e.type === "turn_item.updated" &&
+            e.turnItem.status === "completed" &&
+            e.turnItem.type === "command_execution"
+          )
+            calls.push(e.turnItem.id);
+        }
+      }
+      assert.lengthOf(calls, 2);
+      assert.equal(new Set(calls).size, 2);
+    }),
+  );
+
   it.effect("reports cache writes as cache creation, not only as input", () =>
     Effect.gen(function* () {
       const { runtime, thread } = yield* resumed([
@@ -5209,6 +5254,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           finish: "stop",
           cost: 0,
           tokens: { input: 1200, output: 40, reasoning: 0, cache: { read: 300, write: 2500 } },
+        }),
+        event("session.step.ended", {
+          sessionID: SESSION,
+          assistantMessageID: "msg_no_model",
+          finish: "stop",
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
         }),
         event("session.execution.succeeded", { sessionID: SESSION }),
       ]);
@@ -5222,6 +5274,12 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       );
       yield* runtime.startTurn(turnInput(thread));
       const settled = Option.getOrUndefined(yield* Fiber.join(turn));
+      assert.equal(
+        settled?.type === "provider_turn.updated"
+          ? settled.providerTurn.tokenUsage?.usedTokens
+          : undefined,
+        4040,
+      );
       assert.deepInclude(
         settled?.type === "provider_turn.updated" ? settled.providerTurn.turnTokenUsage : undefined,
         {

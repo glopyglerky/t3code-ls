@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  commandIndicatesFailure,
+  compactT3McpToolOutput,
   compactDynamicToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
   mcpToolResultOutput,
@@ -216,5 +218,81 @@ describe("toolOutputImages", () => {
   it("stops after the first few images", () => {
     const images = toolOutputImages(Array.from({ length: 10_000 }, () => mcpImage));
     expect(images).toHaveLength(MAX_TOOL_OUTPUT_IMAGES);
+  });
+});
+
+describe("commandIndicatesFailure", () => {
+  it("reads a failure at the end of long output without an exit code", () => {
+    const log = "compiling module\n".repeat(4_000);
+    expect(commandIndicatesFailure({ output: `${log}<exited with exit code 1>` })).toBe(true);
+    expect(commandIndicatesFailure({ output: `${log}<exited with exit code 0>` })).toBe(false);
+  });
+});
+
+describe("tool output retention", () => {
+  it("uses the larger byte budget only for thread reads and keeps only identifying metadata", () => {
+    const thread = { threadId: "t", title: "  Review  ", link: "[Review](t3-thread://v2/env/t)" };
+    const page = JSON.stringify({ thread, privateBody: "界".repeat(35_000) });
+    expect(compactDynamicToolOutput(page)).toBeUndefined();
+    const compact = compactDynamicToolOutput(page, "t3_thread_read");
+    expect(compact).toEqual({ thread: { ...thread, title: "Review" } });
+    expect(compactDynamicToolOutput(compact, "t3_thread_read")).toEqual(compact);
+    expect(
+      compactDynamicToolOutput(
+        JSON.stringify({ thread, body: "界".repeat(45_000) }),
+        "t3_thread_read",
+      ),
+    ).toBeUndefined();
+    expect(compactDynamicToolOutput({ isError: true, content: page }, "t3_thread_read")).toEqual({
+      isError: true,
+      thread: { threadId: "t" },
+    });
+    expect(
+      compactDynamicToolOutput({ sentMessage: "unrelated", widget: { id: "w" } }),
+    ).toBeUndefined();
+  });
+
+  it("bounds escaped metadata even when unrelated IDs are pathological", () => {
+    const id = "\u0001".repeat(256);
+    const compact = compactDynamicToolOutput(
+      {
+        isError: true,
+        threadId: id,
+        messageId: id,
+        taskId: id,
+        scheduledTaskId: id,
+        thread: { threadId: id, title: id.repeat(3), link: id.repeat(5) },
+      },
+      "t3_thread_read",
+    );
+    expect(compact?.isError).toBe(true);
+    expect(new TextEncoder().encode(JSON.stringify(compact)).length).toBeLessThanOrEqual(8192);
+  });
+
+  it("keeps only a successful preview recording ID and complete bounded result batches", () => {
+    const tool = "t3-code.preview_recording_stop";
+    expect(
+      compactT3McpToolOutput(tool, { structuredContent: { id: "rec", path: "/private/file" } }),
+    ).toEqual({ id: "rec" });
+    expect(compactT3McpToolOutput(tool, { isError: true, id: "rec" })).toEqual({ isError: true });
+    expect(compactT3McpToolOutput("other.preview_recording_stop", { id: "rec" })).toBeUndefined();
+    expect(
+      compactDynamicToolOutput({ output: 'exit 0\nCommand output:\n{"taskId":"task"}' }),
+    ).toEqual({ taskId: "task" });
+    expect(
+      compactDynamicToolOutput({
+        checks: [{ rerun: true }, {}],
+        guides: Array(101).fill({ outcome: "failed" }),
+      }),
+    ).toBeUndefined();
+    expect(
+      compactDynamicToolOutput({
+        guides: [{ outcome: "running", private: "body" }],
+        checks: [{ rerun: false }],
+      }),
+    ).toEqual({
+      guides: [{ outcome: "running" }],
+      checks: [{ rerun: false }],
+    });
   });
 });

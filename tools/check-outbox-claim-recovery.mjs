@@ -416,7 +416,7 @@ await scenario(
 
 const proof = {
   status: "passed",
-  engine: "redb 4.5.0 / MultiWriter / Immediate",
+  engine: "redb 5.0.1 / MultiWriter / Immediate",
   sourceCommit: process.env.GITHUB_SHA ?? null,
   databaseSha256: NodeCrypto.createHash("sha256")
     .update(await NodeFSP.readFile(database))

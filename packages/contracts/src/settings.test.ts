@@ -42,6 +42,18 @@ const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
 describe("storage cleanup settings", () => {
+  it("requires a machine opt-in for old tool output and preserves a missing patch key", () => {
+    expect(decodeServerSettings({}).deleteOldToolCalls).toBe(false);
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).not.toContain("deleteOldToolCalls");
+    expect(decodeServerSettingsPatch({})).not.toHaveProperty("deleteOldToolCalls");
+    for (const deleteOldToolCalls of [true, false]) {
+      const patch = { deleteOldToolCalls };
+      expect(encodeServerSettingsPatch(decodeServerSettingsPatch(patch))).toEqual(patch);
+      expect(decodeServerSettings(patch).deleteOldToolCalls).toBe(deleteOldToolCalls);
+    }
+    expect(() => decodeServerSettingsPatch({ deleteOldToolCalls: null })).toThrow();
+  });
+
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();
     expect(decodeServerSettings({}).storageCleanup).toEqual({

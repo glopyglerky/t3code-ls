@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -65,14 +66,21 @@ const makeWithBackend = Effect.gen(function* () {
     path.resolve(config.dbPath) ===
     path.resolve(config.baseDir, "userdata", path.basename(config.dbPath));
   const readLayout = storage.inspect;
-  const readPages = storage.inspect;
+  const readPages = storage.footprint ?? storage.inspect;
   const publishStatus = Effect.gen(function* () {
     if (!doctorTargetsThisDatabase) return;
-    const { databaseBytes, reclaimableBytes, incrementalVacuum } = yield* readPages;
+    const { databaseBytes, reclaimableBytes, incrementalVacuum, reusableBytes, fragmentedBytes,
+      allocatedBytes, storedBytes, metadataBytes, filesystemBytes } = yield* readPages;
     const next: DatabaseStorageStatus = {
       databaseBytes,
       reclaimableBytes,
       incrementalVacuumEnabled: incrementalVacuum,
+      ...(reusableBytes === undefined ? {} : { reusableBytes }),
+      ...(fragmentedBytes === undefined ? {} : { fragmentedBytes }),
+      ...(allocatedBytes === undefined ? {} : { allocatedBytes }),
+      ...(storedBytes === undefined ? {} : { storedBytes }),
+      ...(metadataBytes === undefined ? {} : { metadataBytes }),
+      ...(filesystemBytes === undefined ? {} : { filesystemBytes }),
       compactCommand,
       canReclaim: restart !== null,
       ...(reclaimFailure === undefined ? {} : { reclaimFailure }),
@@ -85,7 +93,8 @@ const makeWithBackend = Effect.gen(function* () {
     Effect.catch((cause) => Effect.logWarning("Database storage inspection failed", { cause })),
   );
 
-  const reclaim = storage.reclaim.pipe(
+  const maintenancePermit = yield* Semaphore.make(1);
+  const reclaim = maintenancePermit.withPermit(storage.reclaim).pipe(
     Effect.catch((cause) => Effect.logWarning("Database space reclamation failed", { cause })),
   );
 
@@ -101,7 +110,35 @@ const makeWithBackend = Effect.gen(function* () {
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    const result = yield* maintenance.pruneEventStore(betweenPages);
+    const result = yield* maintenancePermit.withPermit(
+      Effect.gen(function* () {
+        const pruned = yield* maintenance.pruneEventStore(betweenPages);
+        if (storage.expireToolOutputs !== undefined) {
+          const stats = yield* readPages;
+          if (stats.databaseBytes - stats.reclaimableBytes >= 1024 ** 3) {
+            let scanned = 0;
+            let expired = 0;
+            let removedBytes = 0;
+            for (;;) {
+              // Re-read consent before every reserved write. Each request commits
+              // its own cursor before yielding to foreground work.
+              const page = yield* storage.expireToolOutputs;
+              if (page === null) break;
+              scanned += page.scanned;
+              expired += page.expired;
+              removedBytes += page.removed_bytes;
+              if (!page.more) break;
+              yield* Effect.yieldNow;
+              yield* betweenPages;
+            }
+            if (scanned > 0) {
+              yield* Effect.logInfo("OMDB tool retention", { scanned, expired, removedBytes });
+            }
+          }
+        }
+        return pruned;
+      }),
+    );
     const completedAt = yield* Clock.currentTimeMillis;
     yield* fs.writeFileString(compactedAtPath, String(completedAt)).pipe(Effect.ignore);
     if (result.deletedEventCount > 0 || result.deletedReceiptCount > 0) {
@@ -150,12 +187,15 @@ const makeWithBackend = Effect.gen(function* () {
       });
     }
     // Only databases without automatic shrinking need it; a stale dialog can ask after another client's repair.
-    if ((yield* readLayout).autoVacuum !== 0) {
+    const accounting = yield* readLayout;
+    if (accounting.autoVacuum !== 0) {
       return yield* new DatabaseReclaimError({
         reason: "This database already shrinks on its own. Nothing to reclaim.",
       });
     }
-    const { databaseBytes, reclaimableBytes } = yield* readPages;
+    // Reuse the same accounting snapshot: native inspection acquires a writer
+    // reservation, and a second inspection adds contention without improving safety.
+    const { databaseBytes, reclaimableBytes } = accounting;
     const shortfall = yield* storage
       .spaceShortfall(config.dbPath, databaseBytes - reclaimableBytes)
       .pipe(

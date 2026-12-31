@@ -51,6 +51,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
+const PENDING_WAIT_MS = 15 * 1_000;
 /** A linked environment that stops answering is retried, backing off to this. */
 const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
 /** How a follower retries; tests step it by hand. */
@@ -434,8 +435,7 @@ const make = Effect.gen(function* () {
   const followUp: RemoteDelegation["Service"]["followUp"] = Effect.fn("RemoteDelegation.followUp")(
     function* (scope, environmentId, request, sent) {
       // A steer joins a run that is already some task's, or no one's.
-      if (scope.thread === undefined || (sent.delivery !== "started" && sent.delivery !== "queued"))
-        return sent;
+      if (scope.thread === undefined || sent.delivery === "steered") return sent;
       const parentThreadId = scope.thread.threadId;
       const parent = yield* threads
         .getThreadRecords(parentThreadId, ["runs", "subagents"])
@@ -443,12 +443,19 @@ const make = Effect.gen(function* () {
       const isThere = (task: OrchestrationV2Subagent) =>
         task.remoteChild?.environmentId === environmentId &&
         task.remoteChild.threadId === sent.threadId;
-      const finished = parent?.subagents.find((task) => isThere(task) && task.result !== null);
+      const there = parent?.subagents.filter(isThere) ?? [];
+      // A restart can join the same remote run. Return its existing task rather
+      // than issuing another local record or starting a second follower.
+      const joined = there.find((task) => task.remoteChild?.runId === sent.runId);
+      if (sent.delivery === "restarted" && joined !== undefined)
+        return { ...sent, taskId: joined.id };
+      // Each remote run needs its own task, even if an earlier one is still open.
+      const known = there[0];
       // Bound as a follow-up here is: a background caller's foreground run may have ended.
       const parentRun = parent === undefined ? null : followUpOwnerRun(parent.runs);
       if (
-        finished?.remoteChild === undefined ||
-        finished.model === null ||
+        known?.remoteChild === undefined ||
+        known.model === null ||
         parentRun === null ||
         parentRun.rootNodeId === null
       )
@@ -465,16 +472,17 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
-          ...(finished.title === null ? {} : { title: finished.title }),
-          driver: finished.driver,
-          modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },
+          ...(known.title === null ? {} : { title: known.title }),
+          driver: known.driver,
+          modelSelection: { instanceId: known.providerInstanceId, model: known.model },
           remoteChild: {
             environmentId,
             threadId: sent.threadId,
-            label: finished.remoteChild.label,
+            label: known.remoteChild.label,
             runId: sent.runId,
           },
           completionWake: "always",
+          ...(sent.status === "queued" ? { queued: true } : {}),
         })
         .pipe(
           Effect.tapError((cause) =>
@@ -763,11 +771,12 @@ const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
+    const pending = task.status === "pending";
     const waited = yield* forwarding
       .waitForThread(scope, remote.environmentId, {
         threadId: remote.threadId,
         ...(remote.runId === undefined ? {} : { runId: remote.runId }),
-        timeoutMs: FOLLOW_WAIT_MS,
+        timeoutMs: pending ? PENDING_WAIT_MS : FOLLOW_WAIT_MS,
         // A thread there whose run ended may still be waiting on its own
         // tasks to wake it for the answer, which a task here waits for too.
         // An older peer ignores this and reports the run alone.
@@ -776,7 +785,28 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
-    if (waited.timedOut) return false;
+    if (waited.timedOut) {
+      if (pending && waited.status !== "queued") {
+        yield* threads
+          .dispatch({
+            type: "delegated_task.remote.start",
+            commandId: CommandId.make(`command:remote-task-start:${taskId}`),
+            parentThreadId,
+            taskId,
+          })
+          .pipe(
+            // A result or cancel that committed meanwhile takes precedence.
+            Effect.catch((error) =>
+              readTask(parentThreadId, taskId).pipe(
+                Effect.flatMap(({ task }) =>
+                  task?.status !== "pending" ? Effect.void : Effect.fail(error),
+                ),
+              ),
+            ),
+          );
+      }
+      return false;
+    }
     // A task recorded without its run waits on the thread's latest; a
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {

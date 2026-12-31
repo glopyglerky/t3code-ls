@@ -13,7 +13,11 @@ import {
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
 const evaluatePullRequestWatch = (
-  ...args: Parameters<typeof evaluate> extends [...infer Head, number] ? Head : never
+  ...args: [
+    Parameters<typeof evaluate>[0],
+    Parameters<typeof evaluate>[1],
+    Parameters<typeof evaluate>[2],
+  ]
 ) => evaluate(...args, 0);
 
 const STARTED = "2026-10-02T12:00:00.000Z";
@@ -111,7 +115,7 @@ describe("evaluatePullRequestWatch", () => {
     );
   });
 
-  it("baselines existing failures and conflicts, then reports new ones", () => {
+  it("baselines existing failures but reports an initial conflict like upstream", () => {
     const broken = detail({
       checks: [check("lint", "failure"), check("test", "pending")],
       mergeability: "conflicting",
@@ -121,7 +125,7 @@ describe("evaluatePullRequestWatch", () => {
       broken,
       noRemarks,
     );
-    assert.deepEqual(baseline.changes, []);
+    assert.deepEqual(baseline.changes, [{ kind: "conflicting" }]);
     assert.deepEqual(baseline.next.failedChecks, ["lint"]);
     assert.isFalse(baseline.next.passed);
     assert.isTrue(baseline.next.conflicting);
@@ -150,7 +154,7 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(baseline.next, gated, noRemarks).changes, []);
   });
 
-  it("reports remarks after the watch started while baselining checks and conflicts", () => {
+  it("reports remarks and conflicts after the watch started while baselining checks", () => {
     const green = detail({
       checks: [check("test", "success")],
       mergeability: "conflicting",
@@ -160,10 +164,13 @@ describe("evaluatePullRequestWatch", () => {
       remark("reviewer", "2026-10-02T12:06:00Z"),
     ];
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), green, comments);
-    assert.deepEqual(baseline.changes, [{ kind: "remarks", remarks: [comments[1]!] }]);
+    assert.deepEqual(baseline.changes, [
+      { kind: "remarks", remarks: [comments[1]!] },
+      { kind: "conflicting" },
+    ]);
     assert.isTrue(baseline.next.passed);
     assert.isTrue(baseline.next.conflicting);
-    assert.equal(baseline.next.wakes, 1);
+    assert.equal(baseline.next.wakes, 0);
     assert.deepEqual(evaluatePullRequestWatch(baseline.next, green, comments).changes, []);
   });
 
@@ -405,7 +412,7 @@ describe("evaluatePullRequestWatch", () => {
     assert.isFalse(blocked.next.passed);
     assert.deepEqual(
       evaluatePullRequestWatch(blocked.next, detail({ checks: [bot] }), noRemarks).changes,
-      [{ kind: "checks-passed", count: 1, required: false }],
+      [],
     );
   });
 
@@ -919,5 +926,168 @@ describe("evaluatePullRequestWatch", () => {
       ).next.checksPending;
     assert.isFalse(unanswered(null));
     assert.isTrue(unanswered(STARTED));
+  });
+});
+
+describe("actionable-only owner policy", () => {
+  const quiet = (state: ThreadPullRequestWatch, read: Detail, remarks = noRemarks, now = 0) =>
+    evaluate(state, read, remarks, now, { actionableOnly: true });
+
+  it("silently records advisory completion, repeats, reruns and pushes", () => {
+    let state = watch();
+    for (const [headSha, status] of [
+      ["aaaaaaaaaa", "pending"],
+      ["aaaaaaaaaa", "success"],
+      ["aaaaaaaaaa", "success"],
+      ["aaaaaaaaaa", "pending"],
+      ["aaaaaaaaaa", "success"],
+      ["bbbbbbbbbb", "success"],
+    ] as const) {
+      const report = quiet(state, detail({ headSha, checks: [check("optional", status)] }));
+      assert.deepEqual(report.changes, []);
+      state = report.next;
+    }
+    assert.isTrue(state.passed);
+    assert.deepEqual(state.passedChecks, ["optional"]);
+    assert.equal(state.headSha, "bbbbbbbbbb");
+  });
+
+  it("keeps required dependency readiness, new gates and failure recovery", () => {
+    const required = (status: PullRequestCheck["status"], name = "build") => ({
+      ...check(name, status),
+      required: true,
+    });
+    const pending = quiet(watch(), detail({ checks: [required("pending")] }));
+    const ready = quiet(
+      pending.next,
+      detail({ checks: [required("success"), check("optional", "pending")] }),
+    );
+    assert.deepEqual(ready.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    const settled = quiet(
+      ready.next,
+      detail({ checks: [required("success"), check("optional", "success")] }),
+    );
+    assert.deepEqual(settled.changes, []);
+    assert.deepEqual(settled.next.owedChecks, []);
+    const rerun = quiet(settled.next, detail({ checks: [required("pending")] }));
+    assert.deepEqual(quiet(rerun.next, detail({ checks: [required("success")] })).changes, []);
+    const grew = quiet(
+      settled.next,
+      detail({ checks: [required("success"), required("success", "deploy")] }),
+    );
+    assert.deepEqual(grew.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+    const failed = quiet(grew.next, detail({ checks: [required("failure")] }));
+    assert.equal(failed.changes[0]?.kind, "checks-failed");
+    assert.deepEqual(quiet(failed.next, detail({ checks: [required("success")] })).changes, [
+      { kind: "checks-passed", count: 1, required: true },
+    ]);
+  });
+
+  it("lets an absent optional workflow expire without a model wake", () => {
+    const empty = detail({ checks: [] });
+    const first = quiet(watch({ awaitingBaseline: "all" }), empty);
+    const expired = quiet(first.next, empty, noRemarks, 60 * 60_000);
+    assert.deepEqual(expired.changes, []);
+    assert.isNull(expired.next.checksAwaitedSince);
+    assert.isFalse(expired.next.checksPending);
+    assert.deepEqual(quiet(expired.next, empty, noRemarks, 120 * 60_000).changes, []);
+    assert.deepEqual(evaluate(first.next, empty, noRemarks, 60 * 60_000).changes, [
+      { kind: "no-checks", minutes: 60 },
+    ]);
+  });
+
+  it("preserves new failures, review, approval, conflict and queue removal", () => {
+    const comments = [remark("reviewer", "2026-10-02T12:06:00Z")];
+    const broken = detail({ checks: [check("test", "failure")], mergeability: "conflicting" });
+    const first = quiet(watch(), broken, comments);
+    assert.deepEqual(
+      first.changes.map(({ kind }) => kind),
+      ["checks-failed", "remarks", "conflicting"],
+    );
+    assert.deepEqual(quiet(first.next, broken, comments).changes, []);
+    const running = quiet(first.next, detail({ checks: [check("test", "pending")] }));
+    assert.equal(quiet(running.next, broken).changes[0]?.kind, "checks-failed");
+    const held = quiet(watch(), detail({ checks: [check("approval", "action-required")] }));
+    assert.equal(held.changes[0]?.kind, "checks-awaiting-approval");
+    const removed = quiet(
+      watch(),
+      detail({
+        mergeQueueRemoval: {
+          id: "removal-new",
+          removedAt: "2026-10-02T12:01:00Z",
+          reason: "failed checks",
+        },
+      }),
+    );
+    assert.equal(removed.changes[0]?.kind, "merge-queue-removed");
+  });
+
+  it("reports a baseline failure when checks were known to be running", () => {
+    const read = detail({ checks: [check("test", "failure")] });
+    const state = watch({ awaitingBaseline: "all", checksPending: true });
+    assert.equal(quiet(state, read).changes[0]?.kind, "checks-failed");
+    const unknown = detail({
+      checks: [{ ...check("approval", "action-required"), placeholder: true }],
+    });
+    const unread = quiet(state, unknown);
+    assert.isTrue(unread.next.checksPending);
+    assert.equal(quiet(unread.next, read).changes[0]?.kind, "checks-failed");
+  });
+
+  it("retains explicit default completion notices", () => {
+    const green = detail({ checks: [check("test", "success")] });
+    assert.deepEqual(evaluate(watch(), green, noRemarks, 0).changes, [
+      { kind: "checks-passed", count: 1, required: false },
+    ]);
+  });
+});
+
+describe("upstream pass memory", () => {
+  it.each([false, true])(
+    "keeps successful reruns quiet until a gate fails (required: %s)",
+    (required) => {
+      const read = (status: PullRequestCheck["status"]) =>
+        detail({ checks: [{ ...check("test", status), required }] });
+      const first = evaluate(watch(), read("success"), noRemarks, 0);
+      const running = evaluate(first.next, read("pending"), noRemarks, 0);
+      assert.deepEqual(evaluate(running.next, read("success"), noRemarks, 0).changes, []);
+      const failure = evaluate(running.next, read("failure"), noRemarks, 0);
+      assert.equal(failure.changes[0]?.kind, "checks-failed");
+      assert.equal(
+        evaluate(failure.next, read("success"), noRemarks, 0).changes[0]?.kind,
+        "checks-passed",
+      );
+    },
+  );
+
+  it("reports required readiness when an advisory check of the same name becomes required", () => {
+    const optional = detail({ checks: [check("test", "success")] });
+    const first = evaluate(watch(), optional, noRemarks, 0, { actionableOnly: true });
+    assert.deepEqual(first.next.passedRequiredChecks, []);
+    const pending = evaluate(
+      first.next,
+      detail({ checks: [{ ...check("test", "pending"), required: true }] }),
+      noRemarks,
+      0,
+      { actionableOnly: true },
+    );
+    const done = detail({ checks: [{ ...check("test", "success"), required: true }] });
+    const ready = evaluate(pending.next, done, noRemarks, 0, { actionableOnly: true });
+    assert.deepEqual(ready.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(ready.next.passedRequiredChecks, ["test"]);
+    assert.deepEqual(
+      evaluate(ready.next, done, noRemarks, 0, { actionableOnly: true }).changes,
+      [],
+    );
+  });
+
+  it("reports required CI that finishes while the initial baseline is pending", () => {
+    const done = detail({ checks: [{ ...check("test", "success"), required: true }] });
+    assert.deepEqual(
+      evaluate(watch({ awaitingBaseline: "all", checksPending: true }), done, noRemarks, 0, {
+        actionableOnly: true,
+      }).changes,
+      [{ kind: "checks-passed", count: 1, required: true }],
+    );
   });
 });

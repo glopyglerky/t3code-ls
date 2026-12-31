@@ -555,6 +555,7 @@ pub(super) async fn query(
     input: ProjectionRecordsQuery,
     mut result: ProjectionRecordResult,
 ) -> Result<ProjectionRecordResult> {
+    let mut loaded_messages = BTreeSet::new();
     let window = input
         .window
         .as_ref()
@@ -955,6 +956,9 @@ pub(super) async fn query(
             )
             .await?
             .ok_or(Error::IncompatibleStore)?;
+            if field == ProjectionRecordField::Messages {
+                loaded_messages.insert(text(&source.row, "message_id")?);
+            }
             let body = text(&source.row, "payload_json")?;
             let groups = if field == ProjectionRecordField::TurnItems {
                 let run = null_string(&selected, "run_id")?;
@@ -989,6 +993,20 @@ pub(super) async fn query(
         }
         result.rows.insert(field, bodies);
     }
+    if result.rows[&ProjectionRecordField::Messages].len() > 1 {
+        result.message_ordinals = super::super::read_index::message_ordinals(
+            session,
+            &input.thread_id,
+            Some(&loaded_messages),
+        )
+        .await?
+        .into_iter()
+        .map(|(message_id, ordinal)| MessageOrdinal {
+            message_id,
+            ordinal,
+        })
+        .collect();
+    }
     Ok(result)
 }
 
@@ -1019,7 +1037,7 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                     }
                 }
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
         ProjectionWindowQuery::AttachmentOwners {
             thread_ids,
@@ -1040,7 +1058,7 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                     }
                 }
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
         ProjectionWindowQuery::AnchorThread { item_id } => Ok(
             json!({"thread_id": read_metadata(session, ITEMS, &item_id).await?
@@ -1069,11 +1087,11 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                         )
                         .await?
                         .ok_or(Error::IncompatibleStore)?;
-                        result.push(text(&row.row, "payload_json")?);
+                        result.push(Value::String(text(&row.row, "payload_json")?));
                     }
                 }
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
         ProjectionWindowQuery::ForkBoundary {
             thread_id,
@@ -1220,7 +1238,7 @@ async fn history_query(session: &mut Session, query: ProjectionWindowQuery) -> R
                     "message_id": if ["user_message", "assistant_message"].contains(&kind.as_str()) { payload.get("messageId").cloned().unwrap_or(Value::Null) } else { Value::Null },
                 }));
             }
-            Ok(json!(result))
+            Ok(Value::Array(result))
         }
     }
 }

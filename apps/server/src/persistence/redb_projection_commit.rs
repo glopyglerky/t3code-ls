@@ -20,6 +20,10 @@ use crate::application_rows::{
 use crate::backend::Transaction;
 use crate::{Error, Result, Store, request_digest, store_key};
 
+#[path = "redb_inline_work_output.rs"]
+mod inline_output;
+pub(crate) use inline_output::inline_work_output;
+
 pub(crate) const THREADS: &str = "orchestration_v2_projection_threads";
 const RUNS: &str = "orchestration_v2_projection_runs";
 const ATTEMPTS: &str = "orchestration_v2_projection_run_attempts";
@@ -57,6 +61,9 @@ pub use recovery::ProjectionRecoveryQuery;
 #[path = "redb_projection_read_index.rs"]
 pub(crate) mod read_index;
 
+#[path = "redb_tool_retention.rs"]
+pub(crate) mod retention;
+
 async fn write_row(
     tx: &mut Transaction,
     catalog: &ApplicationCatalog,
@@ -70,36 +77,36 @@ async fn write_row(
         .map(|column| row.get(*column).cloned().ok_or(Error::IncompatibleStore))
         .collect::<Result<Vec<_>>>()?;
     let previous = read_row(tx, catalog, name, &primary).await?;
+    if name == ITEMS && previous.as_ref().is_some_and(|old| old.row == row) {
+        return Ok(());
+    }
+    let before = previous.as_ref().map(|old| &old.row);
+    retention::replace(tx, catalog, name, before, Some(&row)).await?;
+    write_after_retention(tx, catalog, name, before, row).await
+}
+
+// All projection writes, including consumption of an expiration entry, must
+// update the same read indexes and counts in the writer transaction.
+async fn write_after_retention(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    name: &str,
+    before: Option<&Map<String, Value>>,
+    mut row: Map<String, Value>,
+) -> Result<()> {
+    if name==ITEMS {row.insert("inline_work_output".into(),int_cell(i64::from(inline_work_output(&text(&row,"type")?,&text(&row,"payload_json")?))));}
     if name == MESSAGES {
-        if let Some(rowid) = crate::application_message_rowids::replace(
-            tx,
-            catalog,
-            previous.as_ref().map(|old| &old.row),
-            Some(&row),
-        )
-        .await?
+        if let Some(rowid) =
+            crate::application_message_rowids::replace(tx, catalog, before, Some(&row)).await?
         {
-            crate::application_search::replace_message(
-                tx,
-                catalog,
-                previous.as_ref().map(|old| &old.row),
-                Some(&row),
-                rowid,
-            )
-            .await?;
+            crate::application_search::replace_message(tx, catalog, before, Some(&row), rowid)
+                .await?;
         }
     }
     if name == ITEMS {
-        crate::application_turn_item_counts::replace(tx, catalog, previous.as_ref().map(|old| &old.row), Some(&row)).await?;
+        crate::application_turn_item_counts::replace(tx, catalog, before, Some(&row)).await?;
     }
-    read_index::replace(
-        tx,
-        catalog,
-        name,
-        previous.as_ref().map(|old| &old.row),
-        Some(&row),
-    )
-    .await?;
+    read_index::replace(tx, catalog, name, before, Some(&row)).await?;
     write_application_row(tx, catalog, name, row).await
 }
 
@@ -111,6 +118,7 @@ async fn delete_row(
 ) -> Result<bool> {
     let previous = read_row(tx, catalog, name, primary).await?;
     if let Some(previous) = previous {
+        retention::replace(tx, catalog, name, Some(&previous.row), None).await?;
         if name == MESSAGES {
             if let Some(rowid) =
                 crate::application_message_rowids::replace(tx, catalog, Some(&previous.row), None)
@@ -127,7 +135,8 @@ async fn delete_row(
             }
         }
         if name == ITEMS {
-            crate::application_turn_item_counts::replace(tx, catalog, Some(&previous.row), None).await?;
+            crate::application_turn_item_counts::replace(tx, catalog, Some(&previous.row), None)
+                .await?;
         }
         read_index::replace(tx, catalog, name, Some(&previous.row), None).await?;
     }
@@ -167,6 +176,8 @@ pub(crate) async fn write_maintenance_metadata(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionApply {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup: bool,
     pub event_type: String,
     pub thread_id: String,
     pub occurred_at: String,
@@ -624,6 +635,7 @@ const SPECS: &[TableSpec] = &[
             ("status", T),
             ("updated_at", T),
             ("payload_json", T),
+            ("inline_work_output", I),
         ],
         fields: &[
             ("turn_item_id", P("id")),
@@ -1207,7 +1219,11 @@ impl Store {
             }
             state
         } else {
-            tx.put(managed_marker(&catalog, crate::application_turn_item_counts::TABLE), encode(&OWNER)?).await?;
+            tx.put(
+                managed_marker(&catalog, crate::application_turn_item_counts::TABLE),
+                encode(&OWNER)?,
+            )
+            .await?;
             for spec in SPECS {
                 let marker = managed_marker(&catalog, spec.name);
                 if tx.get(&marker).await?.is_some() {
@@ -1464,7 +1480,9 @@ async fn upsert_projection(
         row.insert((*column).into(), value);
     }
     if name == MESSAGES {
-        let search_text = payload.get("text").and_then(Value::as_str)
+        let search_text = payload
+            .get("text")
+            .and_then(Value::as_str)
             .and_then(crate::application_message_search_text::readable_search_text);
         row.insert("search_text".into(), nullable_cell(search_text.as_deref()));
     }
@@ -1483,6 +1501,7 @@ async fn upsert_projection(
             .unwrap_or_else(|| nullable_cell(None));
         row.insert("completion_delivery_state".into(), value);
     }
+    if name==ITEMS {row.insert("inline_work_output".into(),int_cell(i64::from(inline_work_output(&text(&row,"type")?,&payload_json))));}
     validate_stored_row(spec, &row)?;
     replace_indexes(
         &mut session.transaction,
@@ -1506,7 +1525,7 @@ async fn upsert_projection(
         )
         .await?;
     }
-    if name == PROVIDER_THREADS {
+    if name == PROVIDER_THREADS && !event.cleanup {
         let placeholder = queued_provider_thread_placeholder(payload);
         if let Some(thread_id) = payload
             .get("appThreadId")
@@ -1586,7 +1605,9 @@ async fn normalization_context(
         "provider-turn.updated" if !payload.contains_key("tokenUsage") => {
             (TURNS, payload_string(payload, "id")?, "provider_turn")
         }
-        "provider-thread.updated" if !queued_provider_thread_placeholder(payload) => {
+        "provider-thread.updated"
+            if !event.cleanup && !queued_provider_thread_placeholder(payload) =>
+        {
             let Some(id) = payload.get("appThreadId").and_then(Value::as_str) else {
                 return Ok(None);
             };
@@ -1690,7 +1711,7 @@ async fn apply_event(session: &mut Session, event: ProjectionApply) -> Result<()
             .await?
         }
     }
-    if !thread_event(&event.event_type) {
+    if !event.cleanup && !thread_event(&event.event_type) {
         if let Some(mut thread) = read_row(
             &mut session.transaction,
             &session.catalog,
@@ -1858,14 +1879,23 @@ async fn guard(session: &mut Session, guard: ProjectionGuard) -> Result<bool> {
             };
             Ok(text(&provider.row, "payload_json")? == expected_json)
         }
-        ProjectionGuard::TurnItemUnchanged { turn_item_id, expected_json } => {
-            let Some(item) = read_row(tx, catalog, ITEMS, &[text_cell(&turn_item_id)]).await? else {
+        ProjectionGuard::TurnItemUnchanged {
+            turn_item_id,
+            expected_json,
+        } => {
+            let Some(item) = read_row(tx, catalog, ITEMS, &[text_cell(&turn_item_id)]).await?
+            else {
                 return Ok(false);
             };
             Ok(text(&item.row, "payload_json")? == expected_json)
         }
-        ProjectionGuard::InterruptPending { thread_id, request_id, result_id } => {
-            let Some(request) = read_row(tx, catalog, ITEMS, &[text_cell(&request_id)]).await? else {
+        ProjectionGuard::InterruptPending {
+            thread_id,
+            request_id,
+            result_id,
+        } => {
+            let Some(request) = read_row(tx, catalog, ITEMS, &[text_cell(&request_id)]).await?
+            else {
                 return Ok(false);
             };
             if text(&request.row, "thread_id")? != thread_id {
@@ -2026,20 +2056,27 @@ impl ApplicationTransactions {
         };
         // Imported rows may contain JavaScript-only string representations.
         // The adapter still validates the original payload with its schema.
-        let eligible = serde_json::from_str::<Value>(&payload_json).ok().map(|payload| {
-            let same_turn = match provider_turn_id {
-                Some(expected) => payload["providerTurnId"].as_str().map(js_trim) == Some(expected),
-                None => payload.get("providerTurnId") == Some(&Value::Null),
-            };
-            same_turn
-                && payload["kind"] == "user_input"
-                && payload["status"] == "pending"
-                && matches!(
-                    payload["responseCapability"]["type"].as_str(),
-                    Some("live" | "not_resumable")
-                )
-        });
-        Ok(Some(UserInputCancellation { eligible, payload_json }))
+        let eligible = serde_json::from_str::<Value>(&payload_json)
+            .ok()
+            .map(|payload| {
+                let same_turn = match provider_turn_id {
+                    Some(expected) => {
+                        payload["providerTurnId"].as_str().map(js_trim) == Some(expected)
+                    }
+                    None => payload.get("providerTurnId") == Some(&Value::Null),
+                };
+                same_turn
+                    && payload["kind"] == "user_input"
+                    && payload["status"] == "pending"
+                    && matches!(
+                        payload["responseCapability"]["type"].as_str(),
+                        Some("live" | "not_resumable")
+                    )
+            });
+        Ok(Some(UserInputCancellation {
+            eligible,
+            payload_json,
+        }))
     }
 
     pub async fn projections_mark_applied(

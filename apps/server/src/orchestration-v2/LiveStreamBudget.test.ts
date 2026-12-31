@@ -7,6 +7,8 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
 
+import { threadReplayEncodedBytes } from "./ThreadStream.ts";
+
 import {
   bufferLatestLiveStream,
   makeLiveStreamBudget,
@@ -242,3 +244,31 @@ describe("replayAndBufferProjectedLiveEvents", () => {
       }),
   );
 });
+
+it.effect(
+  "shares exact replay/domain sizes between subscribers while enforcing every retained byte",
+  () =>
+    Effect.gen(function* () {
+      let serializations = 0;
+      const event = Object.freeze({
+        type: "message.updated",
+        payload: {
+          toJSON() {
+            serializations++;
+            return { text: 'control\u0000 quotes" astral𐀀' };
+          },
+        },
+      });
+      const frame = (sequence: number) => Object.freeze({ kind: "event", sequence, event });
+      const expected = Buffer.byteLength(JSON.stringify(frame(10)));
+      serializations = 0;
+      expect(threadReplayEncodedBytes([frame(10), frame(11)])).toBe(2 * expected);
+      const budget = yield* makeLiveStreamBudget({ maxSerializedBytes: expected });
+      yield* budget.retain(frame(12));
+      expect(serializations).toBe(1);
+      expect(yield* budget.usage).toEqual({ retainedItems: 1, retainedSerializedBytes: expected });
+      const overflow = yield* budget.retain(frame(13)).pipe(Effect.result);
+      expect(overflow._tag).toBe("Failure");
+      expect(serializations).toBe(1);
+    }),
+);

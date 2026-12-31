@@ -49,16 +49,25 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.mapError(error)),
     reclaim: Effect.gen(function* () {
       if (!(yield* readLayout).incrementalVacuum) return;
-      // Preserve upstream's bounded one-page statements and yielding cadence.
-      for (let page = 0; page < 1024; page++) {
-        const free = yield* sql<{
-          readonly freelist_count: number;
-        }>`PRAGMA freelist_count`;
-        if ((free[0]?.freelist_count ?? 0) === 0) break;
+      // This driver steps a PRAGMA once and returns no result rows. Observe
+      // the freelist rather than assuming that the requested batch completed.
+      const freePages = sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`.pipe(
+        Effect.map((rows) => rows[0]?.freelist_count ?? 0),
+      );
+      const before = yield* freePages;
+      let free = before;
+      for (let page = 0; page < 1024 && free > 0; page++) {
         yield* sql`PRAGMA incremental_vacuum(1)`;
         yield* Effect.yieldNow;
+        free = yield* freePages;
       }
-    }).pipe(Effect.mapError(error)),
+      const reclaimed = Math.max(0, before - free);
+      yield* Effect.annotateCurrentSpan("db.reclaimed_pages", reclaimed);
+    }).pipe(
+      Effect.withTracerEnabled(false),
+      Effect.withSpan("DatabaseStorage.reclaim"),
+      Effect.mapError(error),
+    ),
     spaceShortfall: Effect.fn("SqliteDatabaseStorageBackend.spaceShortfall")(
       (databasePath, liveBytes) =>
         DatabaseMaintenance.reclaimSpaceShortfall(databasePath, liveBytes).pipe(

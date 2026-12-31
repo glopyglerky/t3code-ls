@@ -271,6 +271,37 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("reuses independent navigation windows across empty anchors and folded matches", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      yield* putItems([
+        item("a", 1, "cafe\u0301 café"),
+        item("gap", 2, "plain"),
+        item("b", 3, "Café"),
+        item("tail", 4, "plain"),
+      ]);
+      const seek = (entryId: string, offset = 0) =>
+        projection.searchThread({
+          threadId,
+          query: "café",
+          start: { entryId, occurrence: 0 },
+          offset,
+        });
+      const first = yield* seek("gap");
+      assert.equal(first.totalMatches, 3);
+      assert.deepEqual(first.match, { entryId: "b", runId, occurrence: 0 });
+      const previous = yield* seek("gap", -1);
+      assert.deepEqual(previous.match, { entryId: "a", runId, occurrence: 1 });
+      assert.notStrictEqual(first.navigation?.[0], previous.navigation?.[0]);
+      assert.equal((yield* seek("tail")).activeIndex, 0);
+      assert.equal((yield* seek("missing", -4)).activeIndex, 2);
+      assert.equal(
+        (yield* projection.searchThread({ threadId, query: "café", index: 99 })).activeIndex,
+        2,
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps navigation compact for a message with thousands of occurrences", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

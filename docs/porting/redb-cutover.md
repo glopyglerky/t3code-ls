@@ -1,11 +1,52 @@
 # omdb production cutover
 
 The native storage crate now resolves the user's `omdb` fork at the immutable
-revision recorded in `database.lock.json` and `Cargo.lock`. `omdb` currently
-keeps the `redb` Cargo package name and version 4.5.0, so existing Rust API and
-on-disk compatibility contracts are unchanged. CI checks the exact Git source,
-including the lockfile, to prevent a silent fallback to crates.io's `redb`.
-Pinning the engine is independent of making it authoritative for the T3 server.
+revision recorded in `database.lock.json` and `Cargo.lock`.
+The 5.0.1 candidate keeps the `redb` Cargo package name. CI checks the exact
+fork identity. A helper cannot serve a generation sealed by another revision.
+
+### Verify a SQLite recovery copy before cutover
+
+Build the storage package's `sqlite-preflight` example using the pinned compiler.
+Run `node tools/verify-sqlite-preflight.mjs "$VALIDATOR"` with the absolute path
+of the built example. The check uses a disposable WAL database, a same-size edit
+and malformed streams. Then run the following on independent recovery copies.
+
+```sh
+umask 077
+node tools/sqlite-preflight.mjs "$VALIDATOR" "$RECOVERY_COPY" --tables > "$PRIVATE_REPORT"
+```
+
+Wait for a successful exit. The optional report binds the stream summary to a
+list of tables ordered by SQLite binary name. Match the SHA-256 of the exact
+UTF-8 table name against `name_sha256`. Compare `definition_sha256` (the table
+record including its count), `rows_sha256` (ordered rows), `row_count`,
+`row_bytes` and `largest_row_bytes`. Row sizes include canonical framing and
+newlines. They measure transfer cost. Measure allocated blocks separately.
+Keep the report private since digests can reveal equality across backups.
+
+A schema change can legitimately affect the header or migration ledger. Account
+for each changed table, check indexes and triggers separately, and verify actual
+reads and restart before activation. Preflight includes stored search shadows.
+It never emits an installable archive or changes import limits. Omitting
+`--tables` preserves the original summary format.
+
+### Offline upgrade from the previous 4.5.0 pin
+
+Stop the application and its helpers. Use the 5.0.1 helper with
+`migrate-omdb-450 SOURCE NEW_PATH` and two absolute paths. Choose a new private
+destination on an approved device. Keep the original file and old helper for
+rollback. The operation takes the exclusive offline read lock and checks the
+old revision, schema, catalog digest, layout and service fences. It streams
+the byte table into a new file, replacing only the engine identity. It verifies
+the row count and digest after reopening the file, then publishes without
+overwriting an existing destination. Missing identities, open peers, pending
+recovery and other revisions require their original owner.
+
+The command leaves selection unchanged. Verify the receipt, application reads
+and restart before a separate owner cutover. Reopening the old generation is
+safe before new writes. Once the new generation takes writes, reconcile them
+before rollback. Never select the old file automatically on a failed open.
 
 The production server and CLI now select omdb on the existing qualified native
 host route: Linux GNU x86_64 with GLIBC 2.39 or newer and a verified helper bundle,

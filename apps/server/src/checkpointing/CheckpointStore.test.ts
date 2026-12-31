@@ -492,6 +492,32 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
     );
   });
 
+  it.effect("updates checkpoint refs without hooks and never deletes a symbolic target", () =>
+    Effect.gen(function* () {
+      const tmp = yield* makeTmpDir();
+      const store = yield* CheckpointStore.CheckpointStore;
+      const fs = yield* FileSystem.FileSystem;
+      yield* initRepoWithCommit(tmp);
+      const ref = (name: string) => CheckpointRef.make(`refs/t3/checkpoints/test/turn/${name}`);
+      const branch = yield* git(tmp, ["symbolic-ref", "HEAD"]);
+      const head = yield* git(tmp, ["rev-parse", "HEAD"]);
+      yield* git(tmp, ["symbolic-ref", ref("1"), branch]);
+      yield* git(tmp, ["symbolic-ref", ref("2"), branch]);
+      const hooks = NodePath.join(tmp, ".git", "hooks");
+      const hook = NodePath.join(hooks, "reference-transaction");
+      yield* fs.makeDirectory(hooks, { recursive: true });
+      yield* writeTextFile(hook, '#!/bin/sh\ncat >> .git/hook.log\n');
+      yield* fs.chmod(hook, 0o755);
+      yield* git(tmp, ["config", "core.hooksPath", hooks]);
+      yield* store.captureCheckpoint({ cwd: tmp, checkpointRef: ref("1") });
+      expect(yield* git(tmp, ["rev-parse", "HEAD"])).toBe(head);
+      yield* store.deleteCheckpointRefs({ cwd: tmp, checkpointRefs: [ref("1"), ref("2")] });
+      expect(yield* git(tmp, ["for-each-ref", "refs/t3/"])).toBe("");
+      expect(yield* git(tmp, ["rev-parse", branch])).toBe(head);
+      expect(yield* fs.exists(NodePath.join(tmp, ".git", "hook.log"))).toBe(false);
+    }),
+  );
+
   describe("listAuthoredPaths", () => {
     it.effect("leaves out paths that only a merged upstream changed", () =>
       Effect.gen(function* () {

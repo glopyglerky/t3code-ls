@@ -17,6 +17,9 @@ const quote = (name) => `"${name.replaceAll('"', '""')}"`;
 const messageSearch = "orchestration_v2_message_search";
 const messageSearchSchema =
   /^CREATE\s+VIRTUAL\s+TABLE\s+orchestration_v2_message_search\s+USING\s+fts5\s*\(\s*text\s*,\s*content\s*=\s*''\s*,\s*contentless_delete\s*=\s*1\s*,\s*tokenize\s*=\s*'trigram remove_diacritics 1'\s*\)\s*;?\s*$/i;
+const cjkSearch = "orchestration_v2_message_cjk_search";
+const cjkSchema =
+  /^CREATE\s+VIRTUAL\s+TABLE\s+orchestration_v2_message_cjk_search\s+USING\s+fts5\s*\(\s*text\s*,\s*content\s*=\s*''\s*,\s*contentless_delete\s*=\s*1\s*,\s*tokenize\s*=\s*'unicode61'\s*\)\s*;?\s*$/i;
 const searchDefinition = `CREATE VIRTUAL TABLE ${messageSearch} USING fts5(text, content = '', contentless_delete = 1, tokenize = 'trigram remove_diacritics 1')`;
 const searchShadows = Object.freeze({
   data: ["id", "block"],
@@ -231,7 +234,7 @@ function* searchDeleteWitness(source, limits, expected) {
   }
 }
 
-function* recordsFromDatabase(database, limits) {
+function* recordsFromDatabase(database, limits, preflight) {
   const schema = database
     .prepare(
       "SELECT type, name, tbl_name AS tableName, sql FROM sqlite_schema ORDER BY name COLLATE BINARY",
@@ -243,24 +246,29 @@ function* recordsFromDatabase(database, limits) {
     if (entry.type !== "table" || !/^CREATE\s+VIRTUAL\s+TABLE\b/i.test(entry.sql ?? "")) continue;
     const source = tableList.find((table) => table.name === "orchestration_v2_projection_messages");
     if (
-      entry.name !== messageSearch ||
-      !messageSearchSchema.test(entry.sql) ||
+      !(
+        (entry.name === messageSearch && messageSearchSchema.test(entry.sql)) ||
+        (preflight && entry.name === cjkSearch && cjkSchema.test(entry.sql))
+      ) ||
       source?.type !== "table" ||
       !readColumns(database, source.name, limits).some((column) => column.name === "payload_json")
     )
       throw new Error(`Unsupported virtual table requires an explicit migration: ${entry.name}`);
     derived.add(entry.name);
   }
-  for (const table of tableList.filter((table) => table.type === "shadow")) {
-    if (
-      !derived.has(messageSearch) ||
-      !["data", "idx", "docsize", "config"].some(
-        (suffix) => table.name === `${messageSearch}_${suffix}`,
-      )
-    )
-      throw new Error(`Unsupported shadow table requires an explicit migration: ${table.name}`);
-    derived.add(table.name);
+  // Exercise the actual stored rows without expanding millions of derived postings.
+  // Retain every shadow row in the preflight stream, including orphaned FTS data.
+  // The distinct format cannot be installed by an application importer.
+  const shadows = new Set();
+  for (const name of derived) {
+    for (const suffix of Object.keys(searchShadows)) shadows.add(`${name}_${suffix}`);
   }
+  for (const table of tableList.filter((table) => table.type === "shadow")) {
+    if (!shadows.delete(table.name))
+      throw new Error(`Unsupported shadow table requires an explicit migration: ${table.name}`);
+    if (!preflight) derived.add(table.name);
+  }
+  if (shadows.size !== 0) throw new Error("Missing search index shadow tables");
   const tables = schema.filter(
     (entry) =>
       entry.type === "table" && !entry.name.startsWith("sqlite_") && !derived.has(entry.name),
@@ -308,9 +316,9 @@ function* recordsFromDatabase(database, limits) {
     : [];
   yield {
     type: "header",
-    format: FORMAT,
+    format: preflight ? "t3-code-ls/sqlite-preflight" : FORMAT,
     version: 2,
-    searchIndex: derived.has(messageSearch),
+    searchIndex: !preflight && derived.has(messageSearch),
     searchDeleteWitness: true,
     sqliteVersion: database.prepare("SELECT sqlite_version() AS version").get().version,
     userVersion: database.prepare("PRAGMA user_version").get().user_version,
@@ -363,7 +371,7 @@ function* recordsFromDatabase(database, limits) {
     }
     if (ordinal !== table.rowCount) throw new Error(`Snapshot row count changed: ${table.name}`);
   }
-  if (derived.has(messageSearch)) {
+  if (!preflight && derived.has(messageSearch)) {
     // The source is opened read-only. A TEMP vocabulary is the supported FTS5
     // interface for reading its exact postings, including retained legacy hits.
     // Rebuilding from current messages would alter the newest-candidate cutoff.
@@ -385,7 +393,16 @@ function* recordsFromDatabase(database, limits) {
 }
 
 /** A read transaction stays open until iteration finishes or the caller closes the generator. */
-export function* sqliteSnapshotLines({ source, limits: requestedLimits }) {
+export function* sqliteSnapshotLines(options) {
+  yield* snapshotLines(options, false);
+}
+
+/** Only for an offline, non-installable validation stream. */
+export function* sqlitePreflightLines(source) {
+  yield* snapshotLines({ source, limits: { maxBytes: 32 * 1024 ** 3 } }, true);
+}
+
+function* snapshotLines({ source, limits: requestedLimits }, preflight) {
   const limits = limitsFor(requestedLimits);
   if (!FS.statSync(source).isFile()) throw new Error("SQLite source must be a regular file");
   const database = new DatabaseSync(source, { readOnly: true, allowExtension: false });
@@ -422,7 +439,7 @@ export function* sqliteSnapshotLines({ source, limits: requestedLimits }) {
       "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; BEGIN;",
     );
     transaction = true;
-    for (const record of recordsFromDatabase(database, limits)) {
+    for (const record of recordsFromDatabase(database, limits, preflight)) {
       const encoded = line(record);
       hash.update(encoded);
       if (record.type === "table") {

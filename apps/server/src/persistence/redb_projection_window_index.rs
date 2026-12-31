@@ -27,7 +27,10 @@ fn compact(name: &str, row: &Map<String, Value>, order: RowOrder) -> Result<Meta
             .and_then(Value::as_str)
             .ok_or(Error::IncompatibleStore)?;
         if name == ITEMS {
-            slim.insert("_native_payload_bytes".into(), int_cell(raw.len().try_into().map_err(|_| Error::IncompatibleStore)?));
+            slim.insert(
+                "_native_payload_bytes".into(),
+                int_cell(raw.len().try_into().map_err(|_| Error::IncompatibleStore)?),
+            );
             // This selection is SQL LIKE over raw bytes, not json_extract.
             // Keep it even if JSON is unreadable so matching corrupt render
             // rows reach the original decoder instead of disappearing.
@@ -101,12 +104,23 @@ fn compact(name: &str, row: &Map<String, Value>, order: RowOrder) -> Result<Meta
             }
         }
         if name == MESSAGES {
-            retained.insert("nativeBackgroundWake".into(), json!(
-                payload["notification"]["source"]["kind"].as_str().is_some_and(|kind| ["background_task", "background_command", "command", "monitor"].contains(&kind))
-                && payload["notification"]["source"]["work"].is_null()
-                && payload["notification"]["outcome"] == "updated"
-                && payload["delegatedCompletion"].is_null()
-            ));
+            retained.insert(
+                "nativeBackgroundWake".into(),
+                json!(
+                    payload["notification"]["source"]["kind"]
+                        .as_str()
+                        .is_some_and(|kind| [
+                            "background_task",
+                            "background_command",
+                            "command",
+                            "monitor"
+                        ]
+                        .contains(&kind))
+                        && payload["notification"]["source"]["work"].is_null()
+                        && payload["notification"]["outcome"] == "updated"
+                        && payload["delegatedCompletion"].is_null()
+                ),
+            );
             retained.insert(
                 "nativeMonitorNotification".into(),
                 json!(payload["notification"]["source"]["kind"] == "monitor"),
@@ -275,6 +289,9 @@ fn compact(name: &str, row: &Map<String, Value>, order: RowOrder) -> Result<Meta
             retained.insert("nativeOpenRemoteDelegatedTask".into(), json!(open));
         }
         if name == ITEMS {
+            if let Some(id) = super::message_index::message_id(raw)? {
+                slim.insert("_native_message_id".into(), text_cell(&id));
+            }
             let mut files = Vec::new();
             if text(row, "type")? == "user_input_request" {
                 // Preserve JSON question-key insertion order, as json_each does.
@@ -338,27 +355,15 @@ fn compact(name: &str, row: &Map<String, Value>, order: RowOrder) -> Result<Meta
                         || lower.contains("preview_recording_stop")
                 ),
             );
-            let delegate = lower.find("\"toolname\":\"").is_some_and(|offset| {
-                let suffix = &lower[offset + "\"toolname\":\"".len()..];
-                // The upstream LIKE pattern leaves '_' unescaped, so it
-                // matches one Unicode character, not only an underscore.
-                suffix.match_indices("delegate").any(|(offset, prefix)| {
-                    let tail = &suffix[offset + prefix.len()..];
-                    tail.chars()
-                        .next()
-                        .is_some_and(|character| tail[character.len_utf8()..].starts_with("task\""))
-                })
-            });
-            retained.insert(
-                "nativeInlineWorkOutput".into(),
-                json!(
-                    text(row, "type")? == "dynamic_tool"
-                        && (lower.contains("htmlrender")
-                            || lower.contains("t3mcpapp")
-                            || lower.contains("\"viewedimagepath\"")
-                            || delegate)
-                ),
-            );
+            let inline = if row.contains_key("inline_work_output") {
+                integer(row, "inline_work_output")?
+            } else {
+                i64::from(inline_work_output(&text(row, "type")?, raw))
+            };
+            if ![0, 1].contains(&inline) {
+                return Err(Error::IncompatibleStore);
+            }
+            retained.insert("nativeInlineWorkOutput".into(), json!(inline == 1));
         }
         slim.insert(
             "payload_json".into(),
@@ -392,11 +397,22 @@ pub(super) async fn remove(
     row: &Map<String, Value>,
     order: RowOrder,
     strict: bool,
+    legacy_message_identity: bool,
 ) -> Result<()> {
     let expected = compact(name, row, order)?;
     let key = key(catalog, name, &expected.primary);
     match tx.get(&key).await? {
-        Some(bytes) if decode::<Metadata>(&bytes)? == expected => tx.delete(key).await,
+        Some(bytes) => {
+            let previous: Metadata = decode(&bytes)?;
+            let mut expected = expected;
+            if legacy_message_identity && !previous.row.contains_key("_native_message_id") {
+                expected.row.remove("_native_message_id");
+            }
+            if previous != expected {
+                return Err(Error::IncompatibleStore);
+            }
+            tx.delete(key).await
+        }
         None if !strict => Ok(()),
         _ => Err(Error::IncompatibleStore),
     }

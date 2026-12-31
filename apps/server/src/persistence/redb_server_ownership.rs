@@ -85,8 +85,7 @@ impl OwnerLock {
                 .map_err(|_| Error::Database("ownership identity unavailable".into()))?,
         )
         .map_err(|_| Error::Database("ownership identity unavailable".into()))?;
-        let file = redb::backends::FileBackend::new(file)
-            .map_err(|_| Error::Database("ownership lock unavailable".into()))?;
+        let file = redb::backends::FileBackend::new(file);
         // Pinned omdb uses F_OFD_SETLK on Linux/Apple and LockFileEx on Windows.
         // Cover pending, reserved, and all shared bytes; these conflict with SQLite's fcntl/LockFileEx locks.
         if !file

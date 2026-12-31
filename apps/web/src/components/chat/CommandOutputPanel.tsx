@@ -3,6 +3,8 @@ import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
 import { useLayoutEffect, useRef } from "react";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { InlineButton } from "../ui/button";
 import { useTheme } from "../../hooks/useTheme";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -48,7 +50,7 @@ export function CommandOutputPanel(props: {
     if (element && followRef.current) element.scrollTop = element.scrollHeight;
   });
 
-  if (text.length === 0) {
+  if (text.length === 0 && data?.savedOutputPath === undefined) {
     if (error) return <div className="text-destructive">Couldn&apos;t load output: {error}</div>;
     if (data === null) return <div className="text-muted-foreground italic">Loading output…</div>;
     return data.running ? null : <div className="text-muted-foreground italic">No output.</div>;
@@ -56,27 +58,46 @@ export function CommandOutputPanel(props: {
   // Parse after all hooks to preserve the text/theme compiler cache.
   const spans = terminalOutputSpans(text, TERMINAL_PALETTES[resolvedTheme]);
   return (
-    <div
-      ref={scrollRef}
-      onScroll={(event) => {
-        const element = event.currentTarget;
-        followRef.current =
-          element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
-      }}
-      className="max-h-80 overflow-auto text-muted-foreground"
-    >
-      {data?.output.truncated ? <div className="italic">Earlier output not shown</div> : null}
-      {spans.map((span, index) =>
-        span.style === null ? (
-          span.text
-        ) : (
-          // Spans never reorder and are rebuilt on each update.
-          // oxlint-disable-next-line react/no-array-index-key
-          <span key={index} style={span.style}>
-            {span.text}
-          </span>
-        ),
-      )}
+    <>
+      <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          followRef.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
+        }}
+        className="max-h-80 overflow-auto text-muted-foreground"
+      >
+        {data?.output.truncated ? <div className="italic">Earlier output not shown</div> : null}
+        {spans.map((span, index) =>
+          span.style === null ? (
+            span.text
+          ) : (
+            // Spans never reorder and are rebuilt on each update.
+            // oxlint-disable-next-line react/no-array-index-key
+            <span key={index} style={span.style}>
+              {span.text}
+            </span>
+          ),
+        )}
+      </div>
+      {data?.savedOutputPath !== undefined ? (
+        <CommandOutputNotice path={data.savedOutputPath} />
+      ) : null}
+    </>
+  );
+}
+
+export function CommandOutputNotice({ path }: { path: string | null }) {
+  const { copyToClipboard, isCopied } = useCopyToClipboard({ timeout: 1500, target: "log path" });
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 pt-1 font-sans text-muted-foreground whitespace-normal">
+      Output truncated
+      {path ? (
+        <InlineButton tone="muted" title={path} onClick={() => copyToClipboard(path, undefined)}>
+          {isCopied ? "Copied" : "Copy log path"}
+        </InlineButton>
+      ) : null}
     </div>
   );
 }

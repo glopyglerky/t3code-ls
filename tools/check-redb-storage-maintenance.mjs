@@ -17,9 +17,11 @@ import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as NativeDatabase from "../apps/server/src/orchestration-v2/NativeDatabase.ts";
+import * as NativeMaintenanceRows from "../apps/server/src/orchestration-v2/NativeMaintenanceRows.ts";
 import * as NativeStorage from "../apps/server/src/persistence/NativeDatabaseStorageBackend.ts";
 import * as NativeMaintenance from "../apps/server/src/persistence/NativeDatabaseMaintenance.ts";
 import * as NativeOwnership from "../apps/server/src/persistence/NativeServerOwnershipLock.ts";
+import * as ServerSettings from "../apps/server/src/serverSettings.ts";
 import * as ServerOwnership from "../apps/server/src/serverOwnership.ts";
 import * as ProcessRunner from "../apps/server/src/processRunner.ts";
 import { verifyAgedRetention } from "./redb-aged-retention-fixture.mjs";
@@ -248,9 +250,24 @@ try {
   let liveRows;
   await withNative(executable, fixture, (client, database) =>
     Effect.gen(function* () {
+      // The imported fixture needs the same projection and event indexes as startup.
+      for (const prepare of [client.prepareProjections, client.prepareProjectionReads]) {
+        while (!(yield* prepare).prepared) yield* Effect.yieldNow;
+      }
+      yield* NativeMaintenanceRows.make;
       const storage = yield* NativeStorage.make.pipe(
         Effect.provideService(NativeDatabase.NativeDatabase, database),
       );
+      const settings = yield* ServerSettings.ServerSettingsService;
+      Assert.equal(yield* storage.expireToolOutputs, null);
+      yield* settings.updateSettings({ deleteOldToolCalls: true });
+      const page = yield* storage.expireToolOutputs;
+      Assert.ok(page !== null);
+      Assert.equal(page.expired, 0);
+      Assert.equal(page.removed_bytes, 0);
+      yield* settings.updateSettings({ deleteOldToolCalls: false });
+      Assert.equal(yield* storage.expireToolOutputs, null);
+      checks.push("A running backend observes opt-in tool expiration and subsequent opt-out");
       const before = yield* storage.inspect;
       Assert.ok(before.databaseBytes > 0);
       Assert.equal(before.incrementalVacuum, false);
@@ -343,12 +360,18 @@ try {
       );
       const maintenance = yield* NativeMaintenance.make(executable);
       yield* failed(maintenance.compact(fixture.databasePath), "DatabaseInUseError");
-    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    }).pipe(
+      Effect.provide(ServerSettings.layerTest()),
+      Effect.provide(SecureRandom.layerWebCrypto),
+    ),
   );
   checks.push(
     "Physical stats use the native engine; online compact is rejected; snapshot backups use create-new and do not overwrite existing files; exclusive maintenance rejects live readers/writers",
   );
 
+  Assert.deepEqual(NativeStorage.compactionBudget(100n, true), { source: 220n, backup: 0n });
+  Assert.deepEqual(NativeStorage.compactionBudget(100n, false), { source: 120n, backup: 100n });
+  Assert.deepEqual(NativeStorage.compactionBudget(1n, false), { source: 2n, backup: 1n });
   const result = await run(
     Effect.gen(function* () {
       const maintenance = yield* NativeMaintenance.make(executable);
@@ -392,7 +415,9 @@ try {
     name.startsWith(`${Path.basename(fixture.databasePath)}.precompact-`),
   );
   Assert.equal(backups.length, 1);
-  for (const backup of [manualBackup, Path.join(fixture.root, backups[0])]) {
+  const automatic = Path.join(fixture.root, backups[0]);
+  Assert.equal(result.compacted.backupPath, automatic);
+  const restore = async (backup) => {
     const target = { ...fixture, databasePath: backup };
     await withNative(executable, target, (client) =>
       Effect.gen(function* () {
@@ -408,6 +433,37 @@ try {
         );
       }),
     );
+  };
+  await restore(manualBackup);
+  await restore(automatic);
+  if (process.platform !== "win32") {
+    const parent = await FS.realpath(process.env.T3_CODE_LS_TEST_BACKUP_ROOT ?? fixture.root);
+    const folder = await FS.mkdtemp(Path.join(parent, "omdb-test-backups-"));
+    try {
+      const separate = (await FS.stat(folder)).dev !== (await FS.stat(fixture.root)).dev;
+      if (process.env.T3_CODE_LS_TEST_BACKUP_ROOT) Assert.ok(separate);
+      const link = Path.join(fixture.root, "redirected-backup");
+      await FS.symlink(folder, link);
+      const compact = (directory) => Effect.gen(function* () {
+        const maintenance = yield* NativeMaintenance.make(executable);
+        return yield* maintenance.compact(fixture.databasePath, undefined, directory);
+      });
+      await run(failed(compact(link), "DatabaseCompactError"));
+      await run(failed(compact("relative-directory"), "DatabaseCompactError"));
+      await FS.chmod(folder, 0o755);
+      await run(failed(compact(folder), "DatabaseCompactError"));
+      Assert.deepEqual(await FS.readdir(folder), []);
+      await FS.chmod(folder, 0o700);
+      const moved = await run(compact(folder));
+      Assert.equal(Path.dirname(moved.backupPath), folder);
+      Assert.deepEqual(await FS.readdir(folder), [Path.basename(moved.backupPath)]);
+      await restore(moved.backupPath);
+      checks.push(separate
+        ? "Verified and reopened a pre-compaction backup on a distinct device"
+        : "Verified and reopened an explicitly placed same-device pre-compaction backup");
+    } finally {
+      await FS.rm(folder, { recursive: true, force: true });
+    }
   }
   const concurrentBackup = Path.join(fixture.root, "backup-during-write.omdb");
   const existingKey = [{ type: "text", value: "row:160" }];
@@ -480,6 +536,7 @@ try {
     oracles: [],
     sourcePaths: [
       "apps/server/src/serverOwnership.ts",
+      "apps/server/src/serverSettings.ts",
       "apps/server/src/orchestration-v2/NativeDatabase.ts",
       "apps/server/src/persistence/ServerOwnershipLock.ts",
       "apps/server/src/persistence/NativeServerOwnershipLock.ts",
@@ -501,7 +558,12 @@ try {
       "apps/server/src/orchestration-v2/NativeProjectionStore.ts",
       "apps/server/src/orchestration-v2/ProjectionMaintenance.ts",
       "apps/server/src/orchestration-v2/NativeProjectionMaintenance.ts",
+      "apps/server/src/orchestration-v2/NativeMaintenanceRows.ts",
       "apps/server/src/persistence/redb_projection_maintenance.rs",
+      "apps/server/src/persistence/redb_tool_retention.rs",
+      "apps/server/src/persistence/redb_projection_commit.rs",
+      "apps/server/src/orchestration-v2/toolItemStorage.ts",
+      "apps/server/src/orchestration-v2/ProviderEventIngestor.ts",
     ],
   });
 } finally {

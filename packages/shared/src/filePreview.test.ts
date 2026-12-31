@@ -129,6 +129,9 @@ describe("workspace file previews", () => {
   );
 
   it("serves audio in place from the host like video and browser documents", () => {
+    expect(hostPreviewMimeTypeFromExtension(".wave")).toBe("audio/wav");
+    expect(hostPreviewMimeTypeFromExtension(".m4b")).toBe("audio/mp4");
+    expect(hostPreviewMimeTypeFromExtension(".m4r")).toBe("audio/mp4");
     expect(hostPreviewMimeTypeFromExtension(".m4a")).toBe("audio/mp4");
     expect(hostPreviewMimeTypeFromExtension(".weba")).toBe("audio/webm");
     expect(hostPreviewMimeTypeFromExtension(".mp4")).toBe("video/mp4");
@@ -137,6 +140,15 @@ describe("workspace file previews", () => {
     expect(hostPreviewMimeTypeFromExtension(".toString")).toBeNull();
     expect(hostPreviewMimeTypeFromExtension(".__proto__")).toBeNull();
     expect(hostPreviewMimeTypeFromExtension(".webm-audio")).toBe("audio/webm");
+  });
+
+  it.each([
+    [".JFIF", "image/jpeg"],
+    [".apng", "image/apng"],
+  ])("serves the image a tool previews from %s", (extension, mimeType) => {
+    expect(isWorkspaceImagePreviewPath("photo" + extension)).toBe(true);
+    expect(isWorkspacePreviewEntryPath("photo" + extension)).toBe(true);
+    expect(hostPreviewMimeTypeFromExtension(extension)).toBe(mimeType);
   });
 });
 

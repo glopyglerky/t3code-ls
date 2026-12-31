@@ -1,0 +1,42 @@
+{
+  "repository": "pingdotgg/t3code",
+  "main": "78c70108a1e4057b0c0e4e988374b2c1683585ff",
+  "nightly": {
+    "tag": "v0.1.19-nightly.20261231.7071",
+    "release_id": 505207588,
+    "commit": "d2e6487045597eac7601be7837503b8e280b368d",
+    "tree": "7f4b19840b85eec0ab903a5c7e2df6b4fb50ca11",
+    "is_main_ancestor": true
+  },
+  "integrated": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified": null,
+  "paths": [
+    {
+      "path": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "main_blob": "7ab75fd820815d670a12970a3993dbbf25367005",
+      "nightly_blob": "7ab75fd820815d670a12970a3993dbbf25367005",
+      "disposition": "partial-native-translation"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/toolItemStorage.ts",
+      "main_blob": "08905681e0bf960a1f13e12e4bdd28e32a36c7fa",
+      "nightly_blob": "08905681e0bf960a1f13e12e4bdd28e32a36c7fa",
+      "disposition": "partial-native-translation"
+    },
+    {
+      "path": "packages/provider-core/src/server/handoffBudget.ts",
+      "main_blob": "43c73c5afc9e4f61b34fcb347f8ff925d259fead",
+      "nightly_blob": "43c73c5afc9e4f61b34fcb347f8ff925d259fead",
+      "disposition": "partial-native-translation"
+    }
+  ],
+  "scope": "Expired input string caps and command output tails through the existing native retention owner. Broader StepRetention deletion and remaining upstream source are unresolved.",
+  "main_tree": "5094e2d819a224098c07e6055f7365d55c412449",
+  "translation_source_commit": "f00fdfdd89cd31d163a3d894aa5915e418456b58",
+  "scoped_blobs_unchanged_since_translation": true,
+  "later_main_paths_not_integrated": [
+    "apps/server/src/orchestration-v2/Orchestrator.ts",
+    "apps/server/src/peer/RemoteDelegation.test.ts",
+    "apps/server/src/peer/RemoteDelegation.ts"
+  ]
+}

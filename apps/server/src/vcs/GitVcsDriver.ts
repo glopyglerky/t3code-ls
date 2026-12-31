@@ -968,6 +968,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // core.longpaths is disabled in the user's Git configuration.
   const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
 
+  // Checkpoints are internal. Do not run project hooks or follow a symbolic ref to a branch.
+  const updateCheckpointRef = ["-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref"];
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     captureCheckpoint: Effect.fn("GitVcsDriver.checkpoints.captureCheckpoint")(function* (input) {
       const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
@@ -1363,7 +1366,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...durableWrite, "update-ref", input.checkpointRef, commitOid],
+          args: [...durableWrite, ...updateCheckpointRef, input.checkpointRef, commitOid],
         });
       }).pipe(Effect.ensuring(cleanupTempIndex));
     }),
@@ -1629,17 +1632,34 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     deleteCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.deleteCheckpointRefs")(
       function* (input) {
-        yield* Effect.forEach(
-          input.checkpointRefs,
-          (checkpointRef) =>
-            execute({
-              operation: "GitVcsDriver.checkpoints.deleteCheckpointRefs",
-              cwd: input.cwd,
-              args: ["update-ref", "-d", checkpointRef],
-              allowNonZeroExit: true,
-            }),
-          { discard: true },
+        // The NUL-delimited protocol requires a single valid field per ref.
+        const refs = [...new Set(input.checkpointRefs)].filter(
+          (ref) => ref.startsWith("refs/t3/") && !ref.includes("\0"),
         );
+        const operation = "GitVcsDriver.checkpoints.deleteCheckpointRefs";
+        const batchSize = 4_096;
+        for (let start = 0; start < refs.length; start += batchSize) {
+          const chunk = refs.slice(start, start + batchSize);
+          const result = yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [...updateCheckpointRef, "--stdin", "-z"],
+            stdin: chunk.map((ref) => `delete ${ref}\0\0`).join(""),
+            allowNonZeroExit: true,
+          });
+          // Git aborts the transaction for a locked or malformed ref. Keep the
+          // existing best-effort behavior for the other refs in that batch.
+          if (result.exitCode !== 0) {
+            for (const ref of chunk) {
+              yield* execute({
+                operation,
+                cwd: input.cwd,
+                args: [...updateCheckpointRef, "-d", ref],
+                allowNonZeroExit: true,
+              });
+            }
+          }
+        }
       },
     ),
   };

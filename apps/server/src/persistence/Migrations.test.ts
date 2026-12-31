@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { snapshotForNativeImport } from "./migrateSqliteToOmdb.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -61,9 +62,7 @@ describe("runMigrations", () => {
       const exit = yield* Effect.exit(runMigrations());
 
       assert.isTrue(Exit.isFailure(exit));
-      for (const [id, name] of v2Migrations) {
-        assert.include(String(exit), `${id}_${name} (recorded: nothing)`);
-      }
+      assert.include(String(exit), `${newerMigrationId}_FutureMainMigration`);
       assert.deepStrictEqual(yield* history, before);
       assert.strictEqual(yield* v2TableCount, 0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -135,7 +134,7 @@ describe("runMigrations", () => {
       yield* runMigrations({ toMigrationInclusive: 55 });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
-        VALUES (56, 'SiteLocalMigration'), (${newerMigrationId}, 'NewerV2Migration')
+        VALUES (56, 'SiteLocalMigration')
       `;
       const before = yield* history;
 
@@ -181,17 +180,24 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("still starts after a newer build recorded a later V2 migration", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
-      yield* sql`
+  it.effect(
+    "rejects a newer migration even with a complete local history and a lower requested limit",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        const before = yield* history;
+        for (const limit of [undefined, 54, 55]) {
+          const error = yield* Effect.flip(runMigrations({ toMigrationInclusive: limit }));
+          assert.include(String(error), `${newerMigrationId}_NewerV2Migration`);
+          assert.deepStrictEqual(yield* history, before);
+        }
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
 
@@ -211,3 +217,56 @@ it.effect("registers every migration file", () =>
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+describe("native SQLite staging", () => {
+  it.effect("rejects unknown history before allocating a backup, including receipt retries", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const filename = path.join(root, "statev2.sqlite");
+      yield* Effect.gen(function* () {
+        yield* runMigrations();
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+                  VALUES (${newerMigrationId}, 'FutureMainMigration')`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })), Effect.scoped);
+      for (const migrate of [true, false]) {
+        const error = yield* Effect.flip(snapshotForNativeImport(filename, { migrate }));
+        assert.include(String(error), "incompatible with native schema");
+        for (const entry of yield* fs.readDirectory(root)) {
+          if (entry.startsWith(".omdb-import-")) {
+            assert.deepStrictEqual(yield* fs.readDirectory(path.join(root, entry)), []);
+          }
+        }
+      }
+      const rows = yield* history.pipe(
+        Effect.provide(NodeSqliteClient.layer({ filename })),
+        Effect.scoped,
+      );
+      assert.deepStrictEqual(rows.at(-1), [newerMigrationId, "FutureMainMigration"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("migrates a supported prefix only in the copy and refuses divergent names", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const filename = path.join(root, "statev2.sqlite");
+      const layer = NodeSqliteClient.layer({ filename });
+      yield* runMigrations({ toMigrationInclusive: 80 }).pipe(Effect.provide(layer), Effect.scoped);
+      const snapshot = yield* snapshotForNativeImport(filename);
+      assert.isTrue(yield* fs.exists(snapshot.path));
+      assert.match(snapshot.sha256, /^[a-f0-9]{64}$/);
+      const before = yield* history.pipe(Effect.provide(layer), Effect.scoped);
+      assert.strictEqual(before.at(-1)?.[0], 80);
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE effect_sql_migrations SET name = 'OtherBuild' WHERE migration_id = 80`;
+      }).pipe(Effect.provide(layer), Effect.scoped);
+      const error = yield* Effect.flip(snapshotForNativeImport(filename));
+      assert.include(String(error), "incompatible with native schema");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

@@ -80,6 +80,7 @@ enum Request {
         transaction_id: String,
         query: ProjectionWindowQuery,
     },
+    StorageFootprint {},
     StorageStatistics {},
     StorageBackup {
         destination: PathBuf,
@@ -565,6 +566,7 @@ impl Request {
             | Self::ApplicationMigrations { .. }
             | Self::ApplicationStartupMigrations { .. }
             | Self::ApplicationProjectionWindowQuery { .. }
+            | Self::StorageFootprint { .. }
             | Self::StorageStatistics { .. }
             | Self::ApplicationLegacyV1Read { .. }
             | Self::ApplicationLegacyV1Write { .. }
@@ -766,6 +768,7 @@ async fn evaluate(
         } => Ok(transactions
             .projection_window_query(&transaction_id, query)
             .await?),
+        Request::StorageFootprint {} => serde_json::to_value(store.storage_footprint().await?),
         Request::StorageStatistics {} => serde_json::to_value(store.storage_statistics().await?),
         Request::StorageBackup { destination } => {
             serde_json::to_value(store.storage_backup(destination).await?)
@@ -1699,6 +1702,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+    if let [mode, source, destination] = args.as_slice()
+        && mode == "migrate-omdb-450"
+    {
+        let receipt = t3_code_ls_storage::application::migrate_omdb_450(
+            Path::new(source),
+            destination.into(),
+        )
+        .await?;
+        let mut output = io::stdout().lock();
+        serde_json::to_writer(&mut output, &json!({"ok": true, "result": receipt}))?;
+        writeln!(output)?;
+        return Ok(());
+    }
     let trial_response = match args.as_slice() {
         [mode] if mode == "trial-capabilities" => Some(match service_trial_capabilities() {
             Ok(capabilities) => json!({"ok": true, "result": capabilities}),
@@ -1858,7 +1874,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         [mode, path] if mode == "exclusive-local" => Store::open_exclusive(path).await,
         _ => {
             return Err(Error::Invalid(
-                "usage: t3-code-ls-db initialize-local PATH | local PATH | read-only-local PATH | current-read-local PATH | exclusive-local PATH | owner-lock PATH | trial-backup HOME UPDATE_ID CATALOG_SHA256 | trial-prepare-isolated HOME UPDATE_ID < REQUEST_JSON | trial-record-promotion HOME UPDATE_ID < INTENT_JSON | trial-record-prepared HOME UPDATE_ID < OBSERVATION_JSON | trial-verify-isolated HOME UPDATE_ID < RECEIPT_JSON | trial-inspect-selection HOME UPDATE_ID FROM_VERSION TARGET_VERSION | trial-publish-sealed HOME UPDATE_ID | trial-publish-intended-sealed HOME UPDATE_ID | trial-rollback-sealed HOME UPDATE_ID | trial-prepare-restore HOME UPDATE_ID < REQUEST_JSON | trial-publish-restore-offline HOME UPDATE_ID < WITNESSED_REQUEST_JSON".into(),
+                "usage: t3-code-ls-db migrate-omdb-450 SOURCE NEW_PATH | initialize-local PATH | local PATH | read-only-local PATH | current-read-local PATH | exclusive-local PATH | owner-lock PATH | trial-backup HOME UPDATE_ID CATALOG_SHA256 | trial-prepare-isolated HOME UPDATE_ID < REQUEST_JSON | trial-record-promotion HOME UPDATE_ID < INTENT_JSON | trial-record-prepared HOME UPDATE_ID < OBSERVATION_JSON | trial-verify-isolated HOME UPDATE_ID < RECEIPT_JSON | trial-inspect-selection HOME UPDATE_ID FROM_VERSION TARGET_VERSION | trial-publish-sealed HOME UPDATE_ID | trial-publish-intended-sealed HOME UPDATE_ID | trial-rollback-sealed HOME UPDATE_ID | trial-prepare-restore HOME UPDATE_ID < REQUEST_JSON | trial-publish-restore-offline HOME UPDATE_ID < WITNESSED_REQUEST_JSON".into(),
             )
             .into());
         }

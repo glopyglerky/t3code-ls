@@ -193,6 +193,75 @@ class PortingPlans(unittest.TestCase):
         task = next(item for item in result["queue"] if item["id"] == "port:policy")
         self.assertEqual(task["upstream_paths"], ["apps/server/policy.ts", "apps/server/renamed.ts"])
 
+    def test_edited_rename_and_subsequent_rewrite_keep_native_review_ownership(self):
+        original = "apps/server/policy.ts"
+        moved = "apps/server/new policy.ts"
+        first = self.upstream({original: None, moved: "policy\n"})
+        self.write(moved, "policy\nedit\n")
+        edited = self.commit("small edit after move")
+        self.write(moved, "rewritten from scratch\n")
+        rewritten = self.commit("replace original source")
+        self.fork()
+        for head, similarity in [(first, 100), (edited, 58), (rewritten, None)]:
+            with self.subTest(head=head):
+                result = planner.build_plan(self.root, {"repository": planner.nightly.REPOSITORY,
+                                                        "commit": head}, detect_renames=True)
+                changes = {c["path"]: c for c in result["changes"]}
+                item = changes[moved]
+                self.assertEqual(item.get("rename", {}).get("similarity"), similarity)
+                self.assertEqual(item["historical_sources"], [original])
+                self.assertEqual(item["possible_rename_sources"], [original])
+                self.assertEqual(item["ports"], ["policy"])
+                self.assertEqual(item["integration_candidate"], "translated-native-behavior")
+                self.assertEqual(changes[original]["historical_destinations"], [moved])
+                self.assertEqual(result["rename_review"]["candidate_counts"],
+                                 {"translated-native-behavior": 2})
+                self.assertEqual(result["queue"][0]["upstream_paths"], sorted([original, moved]))
+                self.assertFalse(result["automation"]["pin_updates"])
+
+    def test_edited_move_in_one_commit_preserves_ownership_without_exact_history(self):
+        head = self.upstream({"apps/server/policy.ts": None, "apps/web/moved.ts": "policy\nedit\n"})
+        self.fork()
+        result = planner.build_plan(self.root, {"repository": planner.nightly.REPOSITORY,
+                                                "commit": head}, detect_renames=True)
+        self.assertEqual(result["rename_review"]["endpoint_pairs"], 1)
+        moved = next(c for c in result["changes"] if c["status"] == "added")
+        self.assertNotIn("historical_sources", moved)
+        self.assertEqual(moved["ports"], ["policy"])
+        self.assertIn("Git move pairs: 1", planner.markdown_summary(result))
+
+    def test_rename_inventory_preserves_both_sides_and_flags_local_deletions_for_review(self):
+        head = self.upstream({"apps/web/clean.ts": None, "apps/web/moved.ts": "clean\nx\n",
+                              "apps/web/removed.ts": None, "apps/web/new.ts": "entirely new\n",
+                              "apps/web/conflict.ts": None, "apps/web/already.ts": "updated\n"})
+        self.fork({"apps/web/conflict.ts": "locally changed\n"})
+        plan = planner.build_plan(self.root, {"repository": planner.nightly.REPOSITORY,
+                                              "commit": head}, detect_renames=True)
+        self.assertEqual(plan["changed_file_count"], 6)
+        self.assertEqual(plan["rename_review"]["candidate_counts"], {
+            "replaced-implementation": 2, "unresolved-conflict": 1, "new-functionality": 1,
+            "unchanged-source-integration": 1, "obsolete-functionality": 1,
+        })
+        self.assertFalse(plan["automation"]["retirement"])
+
+    def test_new_dependency_can_be_queued_only_for_a_known_port_and_changed_path(self):
+        path = "apps/server/new-worker.ts"
+        head = self.upstream({path: "worker\n"})
+        self.fork()
+        upstream = {"repository": planner.nightly.REPOSITORY, "commit": head}
+        plan = planner.build_plan(self.root, upstream, review_paths=[("policy", path)] * 2)
+        self.assertEqual(plan["changes"][0]["requested_port_reviews"], ["policy"])
+        self.assertEqual(plan["changes"][0]["classification"], "translation-review")
+        self.assertEqual(plan["queue"][0]["upstream_paths"], [path])
+        for pair in [("missing", path), ("policy", "apps/server/other.ts")]:
+            with self.subTest(pair=pair), self.assertRaises(planner.nightly.TrackingError):
+                planner.build_plan(self.root, upstream, review_paths=[pair])
+
+    def test_rejects_malformed_git_moves(self):
+        for raw in [b"R105\0x\0y\0", b"M\0x\0y\0", b"R055\0old\0", b"R100\0old\0new"]:
+            with self.subTest(raw=raw), self.assertRaises(planner.nightly.TrackingError):
+                list(planner.rename_pairs(raw))
+
     def test_shared_contract_and_adapter_changes_alert_every_rust_owner(self):
         head = self.upstream({"packages/contracts/types.ts": "new contract\n", "packages/shared/adapter.ts": "new adapter\n"})
         self.mapping["ports"].append(self.port("other", "apps/server/other.ts"))

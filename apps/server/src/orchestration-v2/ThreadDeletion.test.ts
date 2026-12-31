@@ -11,6 +11,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
@@ -302,5 +303,76 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         { type: "attachment.cleanup", attachmentIds: ["shared_file"] },
       ],
     );
+  }).pipe(Effect.provide(IdAllocator.layer)),
+);
+
+it.effect("ends the running provider turn and thread of a run it cancels", () =>
+  Effect.gen(function* () {
+    const base = makeProjection();
+    const runningRun = base.runs.find((run) => run.status === "running")!;
+    const projection: OrchestrationV2ThreadProjection = {
+      ...base,
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("provider-turn:delete-plan:running"),
+          providerThreadId,
+          nodeId: runningRun.rootNodeId!,
+          runAttemptId: runningRun.activeAttemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: createdAt,
+          completedAt: null,
+        },
+      ],
+      providerThreads: [
+        {
+          id: providerThreadId,
+          driver,
+          providerInstanceId,
+          providerSessionId: null,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt,
+          updatedAt: createdAt,
+        },
+      ],
+    };
+    const child = {
+      ...projection.providerThreads[0]!,
+      id: ProviderThreadId.make("provider-thread:child"),
+      appThreadId: ThreadId.make("thread:child"),
+    };
+    const finished = {
+      ...projection.providerTurns[0]!,
+      id: ProviderTurnId.make("provider-turn:finished"),
+      status: "completed" as const,
+      completedAt: createdAt,
+    };
+    const plan = yield* planThreadDeletion({
+      command,
+      projection: {
+        ...projection,
+        providerThreads: [...projection.providerThreads, child],
+        providerTurns: [...projection.providerTurns, finished],
+      },
+      attachmentIds: [],
+      now: deletedAt,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+    });
+    const deleted = plan.events.reduce(applyToProjection, projection);
+    const providerTurn = deleted.providerTurns[0]!;
+    assert.equal(providerTurn.status, "cancelled");
+    assert.lengthOf(deleted.providerThreads, 1);
+    assert.lengthOf(deleted.providerTurns, 1);
+    assert.deepEqual(providerTurn.completedAt, deletedAt);
+    assert.equal(deleted.providerThreads[0]?.status, "idle");
   }).pipe(Effect.provide(IdAllocator.layer)),
 );

@@ -188,13 +188,26 @@ for the same data directory, for example by a desktop app connecting over SSH,
 is refused until the repair ends. Use `--base-dir` for a different data
 directory.
 
-The repair's time grows with the size of the whole database, not only the
-space it reclaims, and can exceed an hour on a large database or a slow disk;
-`t3 doctor` shows each step as it runs. It rebuilds the database through a
-temporary copy, so it needs free space of about twice the data still in use
-(the database size minus the reclaimable space): once in the system temporary
-directory (on Linux and macOS, `TMPDIR`, or `/var/tmp` when it is not set) and
-once next to the database for its write-ahead log.
+A repair can take over an hour on large databases or slow disks. `t3 doctor`
+reports each step. SQLite requires free space for both the temporary copy
+and its write-ahead log.
+
+### Place an OMDB recovery copy on a second device
+
+On Unix, `t3 doctor --omdb-backup-directory /absolute/private/directory`
+lets you select an existing directory on a trusted encrypted volume for this
+repair. Use the real path, owned by your account with mode 0700. Confirm
+encryption and permissions before use. The recovery copy contains your data.
+
+By default OMDB keeps the copy beside the live file. The initial free space
+check allows 2.2 times the database size on a shared filesystem. On separate
+devices it checks for 1.2 times the size locally and one file size at the
+destination. Devices can share capacity. OMDB checks local space again after
+writing and verifying the backup, before pruning or compacting. The database
+stays local and requires exclusive access. Keep the verified backup for
+recovery. Every successful repair reports its path.
+
+### Legacy SQLite files
 
 If you upgraded from a version before 0.1.0, its database (`state.sqlite`) is
 still kept next to the current one so you can roll back. `t3 doctor` offers to

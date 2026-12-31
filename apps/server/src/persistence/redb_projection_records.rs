@@ -311,6 +311,23 @@ async fn candidates(
             }
             Ok(owned)
         }
+        ProjectionRecordField::ProviderTurns if filter.provider_turn_attempt_ids.is_some() => {
+            let mut rows = Vec::new();
+            for id in filter
+                .provider_turn_attempt_ids
+                .as_ref()
+                .unwrap()
+                .iter()
+                .collect::<BTreeSet<_>>()
+            {
+                for row in related(session, TURNS, "run_attempt_id", id).await? {
+                    if text(&row.row, "thread_id")? == thread {
+                        rows.push(row);
+                    }
+                }
+            }
+            unique_rows(TURNS, rows)
+        }
         ProjectionRecordField::ProviderSessions => {
             let mut rows = Vec::new();
             for binding in related(session, BINDINGS, "thread_id", thread).await? {
@@ -763,6 +780,7 @@ async fn query(
             "omitSettledSubagents must be true or an except list",
         ));
     }
+    let mut loaded_messages = BTreeSet::new();
     let mut active = BTreeMap::new();
     let recent = match &filter.since_last_compaction {
         Some(keep) => recent_runs(session, &input.thread_id, keep).await?,
@@ -870,24 +888,25 @@ async fn query(
             )
             .await?
             .ok_or(Error::IncompatibleStore)?;
+            if field == ProjectionRecordField::Messages {
+                loaded_messages.insert(text(&source.row, "message_id")?);
+            }
             payloads.push(text(&source.row, "payload_json")?);
         }
         result.rows.insert(field, payloads);
     }
     if result.rows[&ProjectionRecordField::Messages].len() > 1 {
-        let mut ordinals = BTreeMap::<String, i64>::new();
-        for row in related(session, ITEMS, "thread_id", &input.thread_id).await? {
-            if !["user_message", "assistant_message"].contains(&text(&row.row, "type")?.as_str()) {
-                continue;
-            }
-            if let Some(id) = payload(&row.row)?["messageId"].as_str() {
-                let ordinal = integer(&row.row, "ordinal")?;
-                ordinals
-                    .entry(id.into())
-                    .and_modify(|value| *value = (*value).min(ordinal))
-                    .or_insert(ordinal);
-            }
-        }
+        let restricted = filter.message_ids.is_some()
+            || filter.message_run_ids.is_some()
+            || filter.message_roles.as_ref().is_some_and(|roles| {
+                !roles.iter().any(|r| r == "user") || !roles.iter().any(|r| r == "assistant")
+            });
+        let ordinals = read_index::message_ordinals(
+            session,
+            &input.thread_id,
+            restricted.then_some(&loaded_messages),
+        )
+        .await?;
         result.message_ordinals = ordinals
             .into_iter()
             .map(|(message_id, ordinal)| MessageOrdinal {

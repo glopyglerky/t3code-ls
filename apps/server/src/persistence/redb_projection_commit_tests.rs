@@ -202,6 +202,26 @@ async fn selected_projection_records_preserve_filters_order_and_atomic_visibilit
             .collect::<Vec<_>>(),
         [("early", 3), ("late", 9)]
     );
+    let windowed = app
+        .projection_records(
+            "write",
+            ProjectionRecordsQuery {
+                thread_id: "thread".into(),
+                fields: vec![F::Messages],
+                filter: None,
+                window: Some(super::records::window::ProjectionRecordWindow {
+                    row_limit: 1,
+                    user_turn_limit: None,
+                    defer_work: None,
+                    anchor_item_id: None,
+                    required_run_id: None,
+                    fork_created_at: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(windowed.message_ordinals, both.message_ordinals);
     app.rollback("write").await.unwrap();
     app.begin("read").await.unwrap();
     let gone = app
@@ -443,42 +463,79 @@ async fn queued_and_explicit_run_reads_do_not_enumerate_completed_history() {
             .collect::<Vec<_>>()
     };
     let queued = app
-        .projection_records("write", query(ProjectionRecordFilter {
-            run_statuses: Some(vec!["queued".into(), "queued".into()]),
-            ..Default::default()
-        }))
+        .projection_records(
+            "write",
+            query(ProjectionRecordFilter {
+                run_statuses: Some(vec!["queued".into(), "queued".into()]),
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
     assert_eq!(ids(&queued), ["queued:earlier", "queued:later"]);
     let selected = app
-        .projection_records("write", query(ProjectionRecordFilter {
-            run_ids: Some(vec![
-                "queued:later".into(), "queued:other".into(), "completed:1023".into(),
-                "queued:earlier".into(), "queued:later".into(), "missing".into(),
-            ]),
-            ..Default::default()
-        }))
+        .projection_records(
+            "write",
+            query(ProjectionRecordFilter {
+                run_ids: Some(vec![
+                    "queued:later".into(),
+                    "queued:other".into(),
+                    "completed:1023".into(),
+                    "queued:earlier".into(),
+                    "queued:later".into(),
+                    "missing".into(),
+                ]),
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
-    assert_eq!(ids(&selected), ["completed:1023", "queued:earlier", "queued:later"]);
+    assert_eq!(
+        ids(&selected),
+        ["completed:1023", "queued:earlier", "queued:later"]
+    );
     let combined = app
-        .projection_records("write", query(ProjectionRecordFilter {
-            run_ids: Some(vec!["completed:1023".into(), "queued:later".into(), "queued:other".into()]),
-            run_statuses: Some(vec!["queued".into()]),
-            ..Default::default()
-        }))
+        .projection_records(
+            "write",
+            query(ProjectionRecordFilter {
+                run_ids: Some(vec![
+                    "completed:1023".into(),
+                    "queued:later".into(),
+                    "queued:other".into(),
+                ]),
+                run_statuses: Some(vec!["queued".into()]),
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
     assert_eq!(ids(&combined), ["queued:later"]);
     for filter in [
-        ProjectionRecordFilter { run_ids: Some(vec![]), ..Default::default() },
-        ProjectionRecordFilter { run_statuses: Some(vec![]), ..Default::default() },
-        ProjectionRecordFilter { run_ids: Some(vec!["queued:later".into()]), run_statuses: Some(vec![]), ..Default::default() },
+        ProjectionRecordFilter {
+            run_ids: Some(vec![]),
+            ..Default::default()
+        },
+        ProjectionRecordFilter {
+            run_statuses: Some(vec![]),
+            ..Default::default()
+        },
+        ProjectionRecordFilter {
+            run_ids: Some(vec!["queued:later".into()]),
+            run_statuses: Some(vec![]),
+            ..Default::default()
+        },
     ] {
-        assert!(ids(&app.projection_records("write", query(filter)).await.unwrap()).is_empty());
+        assert!(
+            ids(&app
+                .projection_records("write", query(filter))
+                .await
+                .unwrap())
+            .is_empty()
+        );
     }
     assert!(matches!(
-        app.projection_records("write", query(ProjectionRecordFilter::default())).await,
+        app.projection_records("write", query(ProjectionRecordFilter::default()))
+            .await,
         Err(Error::IncompatibleStore)
     ));
     assert!(!app.has_active_writer());
@@ -695,11 +752,18 @@ async fn projection_read_indexes_backfill_and_follow_updates_savepoints_and_reop
 }
 
 fn schema() -> ApplicationSchema {
-    let mut tables: Vec<_> = SPECS.iter().map(|spec| ApplicationTable {
-        name: spec.name.into(),
-        columns: spec.columns.iter().map(|(name, _)| (*name).into()).collect(),
-        primary_key: spec.primary.iter().map(|name| (*name).into()).collect(),
-    }).collect();
+    let mut tables: Vec<_> = SPECS
+        .iter()
+        .map(|spec| ApplicationTable {
+            name: spec.name.into(),
+            columns: spec
+                .columns
+                .iter()
+                .map(|(name, _)| (*name).into())
+                .collect(),
+            primary_key: spec.primary.iter().map(|name| (*name).into()).collect(),
+        })
+        .collect();
     tables.push(ApplicationTable {
         name: crate::application_turn_item_counts::TABLE.into(),
         columns: vec!["thread_id".into(), "run_key".into(), "item_count".into()],
@@ -725,6 +789,7 @@ async fn prepare(store: &Store) -> ProjectionPreparation {
 
 fn event(kind: &str, thread: &str, payload: Value) -> ProjectionApply {
     ProjectionApply {
+        cleanup: false,
         event_type: kind.into(),
         thread_id: thread.into(),
         occurred_at: NOW.into(),
@@ -1547,6 +1612,30 @@ async fn normalization_is_required_witnessed_and_rolls_back_with_its_projection(
     assert!(value.as_object().unwrap().contains_key("settledAt"));
     assert_eq!(text(&row, "title").unwrap(), "Thread");
 
+    let mut stale = event(
+        "provider-thread.updated",
+        "thread",
+        provider("previous", Some("thread"), Some("earlier")),
+    );
+    stale.cleanup = true;
+    stale.occurred_at = "2030-01-02T00:00:00.000Z".into();
+    assert!(
+        app.projections_normalization("write", stale.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    app.projections_apply("write", stale).await.unwrap();
+    assert_eq!(get(&mut app, THREADS, "thread").await, row);
+    assert_eq!(
+        text(
+            &get(&mut app, PROVIDER_THREADS, "previous").await,
+            "provider_thread_id"
+        )
+        .unwrap(),
+        "previous"
+    );
+
     app.savepoint("write", "stale").await.unwrap();
     assert!(matches!(
         app.projections_apply("write", update).await,
@@ -1587,49 +1676,171 @@ async fn turn_item_and_interrupt_guards_share_reserved_writer_and_exact_current_
     let mut owner = initialize(&store).await;
     let mut competing = ApplicationTransactions::new(store.clone());
     prepare(&store).await;
-    let item = |id: &str, ordinal: i64, text: &str| json!({
-        "id":id,"threadId":"thread","runId":null,"nodeId":null,"providerThreadId":null,
-        "providerTurnId":null,"parentItemId":null,"ordinal":ordinal,"type":"reasoning",
-        "status":"running","updatedAt":NOW,"text":text,
-    });
+    let item = |id: &str, ordinal: i64, text: &str| {
+        json!({
+            "id":id,"threadId":"thread","runId":null,"nodeId":null,"providerThreadId":null,
+            "providerTurnId":null,"parentItemId":null,"ordinal":ordinal,"type":"reasoning",
+            "status":"running","updatedAt":NOW,"text":text,
+        })
+    };
     let original = item("reasoning", 1, "before");
     let unchanged = |payload: &Value| ProjectionGuard::TurnItemUnchanged {
-        turn_item_id: "reasoning".into(), expected_json: payload.to_string(),
+        turn_item_id: "reasoning".into(),
+        expected_json: payload.to_string(),
     };
     let pending = |thread: &str| ProjectionGuard::InterruptPending {
-        thread_id: thread.into(), request_id: "interrupt-request".into(), result_id: "interrupt-result".into(),
+        thread_id: thread.into(),
+        request_id: "interrupt-request".into(),
+        result_id: "interrupt-result".into(),
     };
     owner.begin("first").await.unwrap();
-    apply(&mut owner, "first", event("thread.created", "thread", thread("thread"))).await.unwrap();
-    assert!(!owner.projections_guard("first", unchanged(&original)).await.unwrap());
-    apply(&mut owner, "first", event("turn-item.updated", "thread", original.clone())).await.unwrap();
-    assert!(owner.projections_guard("first", unchanged(&original)).await.unwrap());
-    assert!(!owner.projections_guard("first", ProjectionGuard::TurnItemUnchanged {
-        turn_item_id: "reasoning".into(), expected_json: format!(" {}", original),
-    }).await.unwrap());
-    assert!(!owner.projections_guard("first", pending("thread")).await.unwrap());
-    apply(&mut owner, "first", event("turn-item.updated", "thread", item("interrupt-request", 2, "stop"))).await.unwrap();
-    assert!(owner.projections_guard("first", pending("thread")).await.unwrap());
-    assert!(!owner.projections_guard("first", pending("other-thread")).await.unwrap());
+    apply(
+        &mut owner,
+        "first",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !owner
+            .projections_guard("first", unchanged(&original))
+            .await
+            .unwrap()
+    );
+    apply(
+        &mut owner,
+        "first",
+        event("turn-item.updated", "thread", original.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        owner
+            .projections_guard("first", unchanged(&original))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owner
+            .projections_guard(
+                "first",
+                ProjectionGuard::TurnItemUnchanged {
+                    turn_item_id: "reasoning".into(),
+                    expected_json: format!(" {}", original),
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
+    apply(
+        &mut owner,
+        "first",
+        event(
+            "turn-item.updated",
+            "thread",
+            item("interrupt-request", 2, "stop"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owner
+            .projections_guard("first", pending("other-thread"))
+            .await
+            .unwrap()
+    );
     // The competitor cannot change either protected row between a guard and its writes.
-    assert!(matches!(competing.begin_mode("competing", ApplicationTransactionMode::Write, Some(1)).await, Err(Error::WriterBusy)));
+    assert!(matches!(
+        competing
+            .begin_mode("competing", ApplicationTransactionMode::Write, Some(1))
+            .await,
+        Err(Error::WriterBusy)
+    ));
     let changed = item("reasoning", 1, "after-without-timestamp-change");
-    apply(&mut owner, "first", event("turn-item.updated", "thread", changed.clone())).await.unwrap();
+    apply(
+        &mut owner,
+        "first",
+        event("turn-item.updated", "thread", changed.clone()),
+    )
+    .await
+    .unwrap();
     owner.savepoint("first", "result").await.unwrap();
-    apply(&mut owner, "first", event("turn-item.updated", "thread", item("interrupt-result", 3, "done"))).await.unwrap();
-    assert!(!owner.projections_guard("first", pending("thread")).await.unwrap());
+    apply(
+        &mut owner,
+        "first",
+        event(
+            "turn-item.updated",
+            "thread",
+            item("interrupt-result", 3, "done"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
     owner.rollback_to("first", "result").await.unwrap();
     owner.release("first", "result").await.unwrap();
-    assert!(owner.projections_guard("first", pending("thread")).await.unwrap());
+    assert!(
+        owner
+            .projections_guard("first", pending("thread"))
+            .await
+            .unwrap()
+    );
     owner.commit("first").await.unwrap();
     competing.begin("second").await.unwrap();
-    assert!(!competing.projections_guard("second", unchanged(&original)).await.unwrap());
-    assert!(competing.projections_guard("second", unchanged(&changed)).await.unwrap());
-    assert!(competing.projections_guard("second", pending("thread")).await.unwrap());
-    apply(&mut competing, "second", event("turn-item.updated", "thread", item("interrupt-result", 3, "done"))).await.unwrap();
+    assert!(
+        !competing
+            .projections_guard("second", unchanged(&original))
+            .await
+            .unwrap()
+    );
+    assert!(
+        competing
+            .projections_guard("second", unchanged(&changed))
+            .await
+            .unwrap()
+    );
+    assert!(
+        competing
+            .projections_guard("second", pending("thread"))
+            .await
+            .unwrap()
+    );
+    apply(
+        &mut competing,
+        "second",
+        event(
+            "turn-item.updated",
+            "thread",
+            item("interrupt-result", 3, "done"),
+        ),
+    )
+    .await
+    .unwrap();
     competing.commit("second").await.unwrap();
     owner.begin("final").await.unwrap();
-    assert!(!owner.projections_guard("final", pending("thread")).await.unwrap());
+    assert!(
+        !owner
+            .projections_guard("final", pending("thread"))
+            .await
+            .unwrap()
+    );
     owner.rollback("final").await.unwrap();
 }
 
@@ -1641,32 +1852,102 @@ async fn turn_item_counts_follow_cross_run_moves_deletion_and_nested_rollback() 
     prepare(&store).await;
     prepare_reads(&store).await;
     let counts = crate::application_turn_item_counts::TABLE;
-    let item = |thread: &str, run: Option<&str>| json!({
-        "id":"counted-item","threadId":thread,"runId":run,"nodeId":null,
-        "providerThreadId":null,"providerTurnId":null,"parentItemId":null,"ordinal":1,
-        "type":"assistant_message","status":"completed","updatedAt":NOW,
-    });
+    let item = |thread: &str, run: Option<&str>| {
+        json!({
+            "id":"counted-item","threadId":thread,"runId":run,"nodeId":null,
+            "providerThreadId":null,"providerTurnId":null,"parentItemId":null,"ordinal":1,
+            "type":"assistant_message","status":"completed","updatedAt":NOW,
+        })
+    };
     app.begin("write").await.unwrap();
-    apply(&mut app, "write", event("turn-item.updated", "first", item("first", None))).await.unwrap();
-    let count = app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().unwrap();
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "first", item("first", None)),
+    )
+    .await
+    .unwrap();
+    let count = app
+        .get("write", counts, &[text_cell("first"), text_cell("")])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(integer(&count, "item_count").unwrap(), 1);
     app.savepoint("write", "move").await.unwrap();
-    apply(&mut app, "write", event("turn-item.updated", "second", item("second", Some("run")))).await.unwrap();
-    assert!(app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().is_none());
-    assert_eq!(integer(&app.get("write", counts, &[text_cell("second"), text_cell("run")]).await.unwrap().unwrap(), "item_count").unwrap(), 1);
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "second", item("second", Some("run"))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        app.get("write", counts, &[text_cell("first"), text_cell("")])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        integer(
+            &app.get("write", counts, &[text_cell("second"), text_cell("run")])
+                .await
+                .unwrap()
+                .unwrap(),
+            "item_count"
+        )
+        .unwrap(),
+        1
+    );
     app.rollback_to("write", "move").await.unwrap();
-    assert!(app.get("write", counts, &[text_cell("second"), text_cell("run")]).await.unwrap().is_none());
-    assert_eq!(integer(&app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().unwrap(), "item_count").unwrap(), 1);
+    assert!(
+        app.get("write", counts, &[text_cell("second"), text_cell("run")])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        integer(
+            &app.get("write", counts, &[text_cell("first"), text_cell("")])
+                .await
+                .unwrap()
+                .unwrap(),
+            "item_count"
+        )
+        .unwrap(),
+        1
+    );
     // The projection owner's deletion path must remove an empty group in the
     // same transaction, including data removed by retention/normalization.
     let mut session = app.take("write").unwrap();
-    delete_row(&mut session.transaction, &session.catalog, ITEMS, &[text_cell("counted-item")]).await.unwrap();
+    delete_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("counted-item")],
+    )
+    .await
+    .unwrap();
     app.finish("write", session, Ok(())).await.unwrap();
-    assert!(app.get("write", counts, &[text_cell("first"), text_cell("")]).await.unwrap().is_none());
+    assert!(
+        app.get("write", counts, &[text_cell("first"), text_cell("")])
+            .await
+            .unwrap()
+            .is_none()
+    );
     app.rollback("write").await.unwrap();
     app.begin("verify").await.unwrap();
-    assert!(app.get("verify", ITEMS, &[text_cell("counted-item")]).await.unwrap().is_none());
-    assert!(app.get("verify", counts, &[text_cell("first"), text_cell("")]).await.unwrap().is_none());
+    assert!(
+        app.get("verify", ITEMS, &[text_cell("counted-item")])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.get("verify", counts, &[text_cell("first"), text_cell("")])
+            .await
+            .unwrap()
+            .is_none()
+    );
     app.rollback("verify").await.unwrap();
 }
 
@@ -1704,39 +1985,932 @@ async fn rolled_back_attempts_follow_run_source_order_and_preserve_thread_owners
         ("completed-run", "a", 1, "thread"),
         ("foreign-run", "foreign", 1, "thread"),
     ] {
-        apply(&mut app, "write", event("run-attempt.created", owner, json!({
-            "id":id,"runId":run_id,"attemptOrdinal":ordinal,"rootNodeId":"node",
-            "providerInstanceId":"instance","providerThreadId":"provider",
-            "providerTurnId":null,"status":"completed",
-        }))).await.unwrap();
+        apply(
+            &mut app,
+            "write",
+            event(
+                "run-attempt.created",
+                owner,
+                json!({
+                    "id":id,"runId":run_id,"attemptOrdinal":ordinal,"rootNodeId":"node",
+                    "providerInstanceId":"instance","providerThreadId":"provider",
+                    "providerTurnId":null,"status":"completed",
+                }),
+            ),
+        )
+        .await
+        .unwrap();
     }
-    let query = || serde_json::from_value(json!({
-        "kind":"rolledback_attempts","thread_id":"thread",
-    })).unwrap();
+    let query = || {
+        serde_json::from_value(json!({
+            "kind":"rolledback_attempts","thread_id":"thread",
+        }))
+        .unwrap()
+    };
     let expected = json!([
         {"id":"z-second"},{"id":"z-first"},{"id":"b-second"},{"id":"b-first"},
     ]);
-    assert_eq!(app.projections_context("write", query()).await.unwrap(), expected);
+    assert_eq!(
+        app.projections_context("write", query()).await.unwrap(),
+        expected
+    );
     app.savepoint("write", "status").await.unwrap();
     let mut changed = run("z", 9);
     changed["status"] = json!("completed");
-    apply(&mut app, "write", event("run.updated", "thread", changed.clone())).await.unwrap();
-    assert_eq!(app.projections_context("write", query()).await.unwrap(), json!([
-        {"id":"b-second"},{"id":"b-first"},
-    ]));
+    apply(
+        &mut app,
+        "write",
+        event("run.updated", "thread", changed.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        app.projections_context("write", query()).await.unwrap(),
+        json!([
+            {"id":"b-second"},{"id":"b-first"},
+        ])
+    );
     app.rollback_to("write", "status").await.unwrap();
     app.release("write", "status").await.unwrap();
-    assert_eq!(app.projections_context("write", query()).await.unwrap(), expected);
+    assert_eq!(
+        app.projections_context("write", query()).await.unwrap(),
+        expected
+    );
     // Updating a selected row retains its original source order.
     changed["status"] = json!("rolled_back");
     changed["completedAt"] = json!(NOW);
-    apply(&mut app, "write", event("run.updated", "thread", changed)).await.unwrap();
+    apply(&mut app, "write", event("run.updated", "thread", changed))
+        .await
+        .unwrap();
     app.commit("write").await.unwrap();
     drop(app);
     store.shutdown().await.unwrap();
     let reopened = fixture.connect().await;
     let mut app = ApplicationTransactions::new(reopened.clone());
     app.begin("read").await.unwrap();
-    assert_eq!(app.projections_context("read", query()).await.unwrap(), expected);
+    assert_eq!(
+        app.projections_context("read", query()).await.unwrap(),
+        expected
+    );
     app.rollback("read").await.unwrap();
+}
+
+#[path = "redb_tool_retention_tests.rs"]
+mod tool_retention_tests;
+
+#[tokio::test]
+async fn queued_input_092_counts_are_json_guarded_atomic_and_rebuilt_from_v1() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("write").await.unwrap();
+    let mut r = run("run", 1);
+    r["status"] = json!("queued");
+    apply(&mut app, "write", event("run.created", "thread", r))
+        .await
+        .unwrap();
+    let cases: Vec<(String, String, bool)> =
+        serde_json::from_str(include_str!("fixtures/queued-input-092.json")).unwrap();
+    for (i, (kind, raw, _)) in cases.iter().enumerate() {
+        let mut row = spec(ITEMS)
+            .columns
+            .iter()
+            .map(|(name, kind)| {
+                (
+                    (*name).to_owned(),
+                    match kind {
+                        T => text_cell("fixture"),
+                        I => int_cell(1),
+                        NT | NI => nullable_cell(None),
+                    },
+                )
+            })
+            .collect::<Map<String, Value>>();
+        for (name, value) in [
+            ("turn_item_id", i.to_string()),
+            ("thread_id", "thread".into()),
+            ("run_id", "run".into()),
+            ("type", kind.clone()),
+            ("payload_json", raw.clone()),
+        ] {
+            row.insert(name.into(), text_cell(&value));
+        }
+        let mut session = app.take("write").unwrap();
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_index::count_equal(
+                &mut session,
+                ITEMS,
+                "_queued_input_run",
+                &json!([text_cell("thread"), text_cell("run")])
+            )
+            .await
+            .unwrap(),
+            cases[..=i].iter().filter(|v| v.2).count() as u64,
+            "case {i}"
+        );
+        app.finish("write", session, Ok(())).await.unwrap();
+    }
+    let query = || ProjectionShellQuery::RunItemCounts {
+        thread_ids: vec!["thread".into(), "thread".into()],
+    };
+    let expected = json!([{"thread_id":"thread","run_id":"run","item_count":6}]);
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        expected
+    );
+    app.savepoint("write", "delete").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    delete_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap();
+    app.finish("write", session, Ok(())).await.unwrap();
+    // Removing an excluded queued input changes both counts atomically.
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        expected
+    );
+    app.rollback_to("write", "delete").await.unwrap();
+    app.release("write", "delete").await.unwrap();
+    app.savepoint("write", "move-queued").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    let mut moved = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    moved.insert("thread_id".into(), text_cell("other"));
+    moved.insert("run_id".into(), nullable_cell(None));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, moved)
+        .await
+        .unwrap();
+    for (thread, run, expected) in [("thread", Some("run"), 1), ("other", None, 1)] {
+        assert_eq!(
+            read_index::count_equal(
+                &mut session,
+                ITEMS,
+                "_queued_input_run",
+                &json!([text_cell(thread), nullable_cell(run)])
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+    }
+    app.finish("write", session, Ok(())).await.unwrap();
+    app.rollback_to("write", "move-queued").await.unwrap();
+    app.release("write", "move-queued").await.unwrap();
+    app.savepoint("write", "malformed-update").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    let mut changed = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    changed.insert("payload_json".into(), text_cell("{bad"));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, changed)
+        .await
+        .unwrap();
+    app.finish("write", session, Ok(())).await.unwrap();
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        json!([{"thread_id":"thread","run_id":"run","item_count":7}])
+    );
+    app.rollback_to("write", "malformed-update").await.unwrap();
+    app.release("write", "malformed-update").await.unwrap();
+    assert_eq!(
+        app.projections_shell("write", query()).await.unwrap(),
+        expected
+    );
+    app.commit("write").await.unwrap();
+    // Model the exact old readiness marker and absence of the newly introduced index.
+    let mut tx = store.db.begin().await.unwrap();
+    let catalog = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
+    let prep = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/preparation",
+        catalog.generation
+    ));
+    let mut state: Value = decode(&tx.get(&prep).await.unwrap().unwrap()).unwrap();
+    state["version"] = json!(1);
+    tx.put(prep, encode(&state).unwrap()).await.unwrap();
+    for kind in ["rows", "counts"] {
+        let prefix = store_key(&format!(
+            "application/generation/{}/projection-reads/v1/{kind}/{ITEMS}/_queued_input_run/",
+            catalog.generation
+        ));
+        for (key, _) in tx.scan(&prefix, &prefix_end(&prefix), 128).await.unwrap() {
+            tx.delete(key).await.unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+    app.begin("unprepared").await.unwrap();
+    assert!(app.projections_shell("unprepared", query()).await.is_err());
+    // A ready v1 owner may lack only the new queued witness. Missing an old
+    // relationship witness must still fail the mutation closed.
+    app.begin("legacy-write").await.unwrap();
+    let mut session = app.take("legacy-write").unwrap();
+    let mut changed = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    changed.insert("payload_json".into(), text_cell("{bad"));
+    write_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        changed.clone(),
+    )
+    .await
+    .unwrap();
+    let prefix = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/rows/{ITEMS}/thread_id/",
+        session.catalog.generation
+    ));
+    for (key, _) in session
+        .transaction
+        .scan(&prefix, &prefix_end(&prefix), 128)
+        .await
+        .unwrap()
+    {
+        session.transaction.delete(key).await.unwrap();
+    }
+    changed.insert("payload_json".into(), text_cell("{}"));
+    assert!(matches!(
+        write_row(&mut session.transaction, &session.catalog, ITEMS, changed).await,
+        Err(Error::IncompatibleStore)
+    ));
+    app.finish(
+        "legacy-write",
+        session,
+        Err::<(), _>(Error::IncompatibleStore),
+    )
+    .await
+    .unwrap_err();
+    drop(app);
+    // One bounded page, interruption, reopen, then idempotent completion.
+    let first = store.prepare_application_projection_reads().await.unwrap();
+    assert!(!first.prepared);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    prepare_reads(&store).await;
+    prepare_reads(&store).await;
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("read").await.unwrap();
+    assert_eq!(
+        app.projections_shell("read", query()).await.unwrap(),
+        expected
+    );
+    let audit = app
+        .projections_recovery(
+            "read",
+            ProjectionRecoveryQuery::UnreadablePage {
+                table: "turn_items".into(),
+                after: None,
+                limit: 32,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        audit["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["payload_json"] == "{bad")
+    );
+    app.rollback("read").await.unwrap();
+    store.shutdown().await.unwrap();
+}
+
+fn index_094_row(name: &str, id: &str, thread: &str, raw: &str) -> Map<String, Value> {
+    let mut row = spec(name)
+        .columns
+        .iter()
+        .map(|(name, kind)| {
+            (
+                (*name).into(),
+                match kind {
+                    T => text_cell("fixture"),
+                    I => int_cell(1),
+                    NT | NI => nullable_cell(None),
+                },
+            )
+        })
+        .collect::<Map<String, Value>>();
+    for (key, value) in [
+        (spec(name).primary[0], id),
+        ("thread_id", thread),
+        ("payload_json", raw),
+    ] {
+        row.insert(key.into(), text_cell(value));
+    }
+    if name == ITEMS {
+        row.insert("type".into(), text_cell("assistant_message"));
+    }
+    if name == TURNS {
+        for (key, value) in [
+            ("run_attempt_id", "wanted"),
+            ("provider_thread_id", "provider"),
+            ("node_id", "node"),
+            ("status", "running"),
+        ] {
+            row.insert(key.into(), text_cell(value));
+        }
+    }
+    row
+}
+
+#[tokio::test]
+async fn indexes_093_094_bound_actual_reads_and_follow_moves_delete_rollback_and_restart() {
+    use super::records::{
+        ProjectionRecordField as F, ProjectionRecordFilter, ProjectionRecordsQuery,
+    };
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for id in ["a", "b"] {
+        apply(&mut app,"seed",event("message.updated","thread",json!({"id":id,"threadId":"thread","runId":null,"nodeId":null,"role":"assistant","streaming":false,"createdAt":NOW,"updatedAt":NOW,"text":id}))).await.unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    // More compact history than the remaining real transaction observation budget.
+    for batch in 0..20 {
+        app.begin("seed").await.unwrap();
+        let mut session = app.take("seed").unwrap();
+        for i in batch * 8..batch * 8 + 8 {
+            let raw = json!({"messageId":if i%2==0 {"a"}else{"b"},"requestId":"x".repeat(4096)})
+                .to_string();
+            let mut row = index_094_row(ITEMS, &format!("item-{i}"), "thread", &raw);
+            row.insert("ordinal".into(), int_cell(i + 1));
+            write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+                .await
+                .unwrap();
+            let raw = json!({"id":format!("turn-{i}"),"tokenUsage":{"updatedAt":"x".repeat(4096)}})
+                .to_string();
+            let mut row = index_094_row(TURNS, &format!("turn-{i}"), "thread", &raw);
+            row.insert("ordinal".into(), int_cell(i));
+            if i != 0 {
+                row.insert("run_attempt_id".into(), text_cell("unrelated"));
+            }
+            write_row(&mut session.transaction, &session.catalog, TURNS, row)
+                .await
+                .unwrap();
+        }
+        app.finish("seed", session, Ok(())).await.unwrap();
+        app.commit("seed").await.unwrap();
+    }
+    app.begin("seed").await.unwrap();
+    let mut session = app.take("seed").unwrap();
+    for (id, raw, kind, ordinal, owner) in [
+        (
+            "duplicate",
+            r#"{"messageId":"a","messageId":"ignored"}"#,
+            "user_message",
+            -5,
+            "thread",
+        ),
+        ("malformed", "{bad", "user_message", -99, "thread"),
+        (
+            "non-message",
+            r#"{"messageId":"a"}"#,
+            "command",
+            -99,
+            "thread",
+        ),
+        (
+            "foreign",
+            r#"{"messageId":"a"}"#,
+            "user_message",
+            -100,
+            "other",
+        ),
+    ] {
+        let mut row = index_094_row(ITEMS, id, owner, raw);
+        row.insert("type".into(), text_cell(kind));
+        row.insert("ordinal".into(), int_cell(ordinal));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+    }
+    let mut foreign = index_094_row(TURNS, "foreign-turn", "other", r#"{"id":"foreign"}"#);
+    foreign.insert("provider_thread_id".into(), text_cell("other-provider"));
+    write_row(&mut session.transaction, &session.catalog, TURNS, foreign)
+        .await
+        .unwrap();
+    app.finish("seed", session, Ok(())).await.unwrap();
+    app.commit("seed").await.unwrap();
+    let filler = store_key("test/index-094/read-budget");
+    let mut tx = store.db.begin().await.unwrap();
+    tx.put(filler.clone(), vec![7; crate::MAX_BATCH_BYTES - 256 * 1024])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let query = || ProjectionRecordsQuery {
+        thread_id: "thread".into(),
+        fields: vec![F::ProviderTurns, F::Messages],
+        window: None,
+        filter: Some(ProjectionRecordFilter {
+            provider_turn_attempt_ids: Some(vec!["wanted".into(), "wanted".into()]),
+            ..Default::default()
+        }),
+    };
+    // Baseline cohort enumeration actually exceeds the same remaining budget.
+    for table in [TURNS, ITEMS] {
+        app.begin("scan-control").await.unwrap();
+        let mut session = app.take("scan-control").unwrap();
+        session.transaction.get(&filler).await.unwrap();
+        let error = read_index::window::equal_metadata(
+            &mut session,
+            table,
+            "thread_id",
+            &text_cell("thread"),
+        )
+        .await
+        .err()
+        .expect("cohort enumeration must exceed 256 KiB");
+        assert!(matches!(error, Error::ResourceLimit(_)));
+        app.finish("scan-control", session, Err::<(), _>(error))
+            .await
+            .unwrap_err();
+    }
+    app.begin("read").await.unwrap();
+    let mut session = app.take("read").unwrap();
+    session.transaction.get(&filler).await.unwrap();
+    app.finish("read", session, Ok(())).await.unwrap();
+    let actual = app.projection_records("read", query()).await.unwrap();
+    assert_eq!(actual.rows[&F::ProviderTurns].len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&actual.rows[&F::ProviderTurns][0]).unwrap()["id"],
+        "turn-0"
+    );
+    assert_eq!(
+        actual
+            .message_ordinals
+            .iter()
+            .map(|v| (v.message_id.as_str(), v.ordinal))
+            .collect::<Vec<_>>(),
+        [("a", -5), ("b", 2)]
+    );
+    app.rollback("read").await.unwrap();
+    app.begin("control").await.unwrap();
+    let mut session = app.take("control").unwrap();
+    session.transaction.get(&filler).await.unwrap();
+    app.finish("control", session, Ok(())).await.unwrap();
+    let control = app
+        .projections_control(
+            "control",
+            super::control::ProjectionControlQuery::RunningTurnDetails {
+                provider_thread_id: Some("provider".into()),
+                run_attempt_id: Some("wanted".into()),
+                node_id: Some("node".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(control["providerTurns"].as_array().unwrap().len(), 1);
+    app.rollback("control").await.unwrap();
+    // Atomic min replacement, identity/thread moves and deletion expose the next ordinal.
+    app.begin("move").await.unwrap();
+    app.savepoint("move", "before").await.unwrap();
+    let mut session = app.take("move").unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("duplicate")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("thread_id".into(), text_cell("other"));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+        .await
+        .unwrap();
+    delete_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-1")],
+    )
+    .await
+    .unwrap();
+    let mut turn = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        TURNS,
+        &[text_cell("turn-0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    turn.insert("run_attempt_id".into(), text_cell("moved"));
+    write_row(&mut session.transaction, &session.catalog, TURNS, turn)
+        .await
+        .unwrap();
+    app.finish("move", session, Ok(())).await.unwrap();
+    let moved = app.projection_records("move", query()).await.unwrap();
+    assert!(moved.rows[&F::ProviderTurns].is_empty());
+    assert_eq!(
+        moved
+            .message_ordinals
+            .iter()
+            .map(|v| v.ordinal)
+            .collect::<Vec<_>>(),
+        [1, 4]
+    );
+    app.rollback_to("move", "before").await.unwrap();
+    app.release("move", "before").await.unwrap();
+    assert_eq!(
+        app.projection_records("move", query())
+            .await
+            .unwrap()
+            .message_ordinals,
+        actual.message_ordinals
+    );
+    app.commit("move").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("reopen").await.unwrap();
+    assert_eq!(
+        app.projection_records("reopen", query())
+            .await
+            .unwrap()
+            .message_ordinals,
+        actual.message_ordinals
+    );
+    app.rollback("reopen").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    println!(
+        "093/094 actual native filtered reads pass under remaining 256KiB observation budget; both cohort scan controls fail; first ordinals skip 160 duplicate items and unrelated provider turns"
+    );
+}
+
+#[tokio::test]
+async fn indexes_094_v2_replay_is_bounded_resumable_strict_and_follows_writes() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    for i in 0..40 {
+        app.begin("seed").await.unwrap();
+        let mut session = app.take("seed").unwrap();
+        let mut row = index_094_row(
+            ITEMS,
+            &format!("item-{i}"),
+            "thread",
+            r#"{"messageId":"a"}"#,
+        );
+        row.insert("ordinal".into(), int_cell(i));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+        let mut row = index_094_row(TURNS, &format!("turn-{i}"), "thread", r#"{"id":"fixture"}"#);
+        row.insert("ordinal".into(), int_cell(i));
+        write_row(&mut session.transaction, &session.catalog, TURNS, row)
+            .await
+            .unwrap();
+        app.finish("seed", session, Ok(())).await.unwrap();
+        app.commit("seed").await.unwrap();
+    }
+    let mut tx = store.db.begin().await.unwrap();
+    let catalog = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
+    let prep = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/preparation",
+        catalog.generation
+    ));
+    let mut state: Value = decode(&tx.get(&prep).await.unwrap().unwrap()).unwrap();
+    state["version"] = json!(2);
+    tx.put(prep.clone(), encode(&state).unwrap()).await.unwrap();
+    for suffix in [
+        format!("rows/{TURNS}/run_attempt_id/"),
+        format!("counts/{TURNS}/run_attempt_id/"),
+        "message-ordinal/".into(),
+    ] {
+        let prefix = store_key(&format!(
+            "application/generation/{}/projection-reads/v1/{suffix}",
+            catalog.generation
+        ));
+        for (key, _) in tx.scan(&prefix, &prefix_end(&prefix), 512).await.unwrap() {
+            tx.delete(key).await.unwrap();
+        }
+    }
+    let prefix = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/window-meta/{ITEMS}/",
+        catalog.generation
+    ));
+    for (key, bytes) in tx.scan(&prefix, &prefix_end(&prefix), 128).await.unwrap() {
+        let mut value: Value = decode(&bytes).unwrap();
+        value["row"]
+            .as_object_mut()
+            .unwrap()
+            .remove("_native_message_id");
+        tx.put(key, encode(&value).unwrap()).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    app.begin("not-ready").await.unwrap();
+    let mut session = app.take("not-ready").unwrap();
+    let result = read_index::message_ordinals(&mut session, "thread", None).await;
+    assert!(result.is_err());
+    app.finish("not-ready", session, result).await.unwrap_err();
+    // Exercise real v2 metadata compatibility before the first replay page.
+    app.begin("legacy").await.unwrap();
+    let mut session = app.take("legacy").unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("ordinal".into(), int_cell(-1));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+        .await
+        .unwrap();
+    app.finish("legacy", session, Ok(())).await.unwrap();
+    app.commit("legacy").await.unwrap();
+    let first = store.prepare_application_projection_reads().await.unwrap();
+    assert!(!first.prepared && first.indexed_rows <= 32);
+    // The readiness version is now3 but old unvisited metadata still exists.
+    app.begin("partial").await.unwrap();
+    let mut session = app.take("partial").unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-39")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("ordinal".into(), int_cell(-2));
+    row.insert("payload_json".into(), text_cell(r#"{"messageId":"b"}"#));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+        .await
+        .unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        TURNS,
+        &[text_cell("turn-39")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("run_attempt_id".into(), text_cell("moved"));
+    write_row(&mut session.transaction, &session.catalog, TURNS, row)
+        .await
+        .unwrap();
+    app.finish("partial", session, Ok(())).await.unwrap();
+    app.commit("partial").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let mut before = first.indexed_rows;
+    let mut pages = 0;
+    loop {
+        let result = store.prepare_application_projection_reads().await.unwrap();
+        assert!(result.indexed_rows - before <= 32);
+        before = result.indexed_rows;
+        pages += 1;
+        assert!(pages < 256);
+        if result.prepared {
+            break;
+        }
+    }
+    prepare_reads(&store).await;
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("read").await.unwrap();
+    let mut session = app.take("read").unwrap();
+    assert_eq!(
+        read_index::message_ordinals(&mut session, "thread", None)
+            .await
+            .unwrap(),
+        std::collections::BTreeMap::from([("a".into(), -1), ("b".into(), -2)])
+    );
+    assert_eq!(
+        read_index::count_equal(&mut session, TURNS, "run_attempt_id", &text_cell("wanted"))
+            .await
+            .unwrap(),
+        39
+    );
+    assert_eq!(
+        read_index::count_equal(&mut session, TURNS, "run_attempt_id", &text_cell("moved"))
+            .await
+            .unwrap(),
+        1
+    );
+    app.finish("read", session, Ok(())).await.unwrap();
+    app.rollback("read").await.unwrap();
+    // A missing v3 ordered witness fails mutation closed, then rollback restores it.
+    app.begin("damage").await.unwrap();
+    let mut session = app.take("damage").unwrap();
+    let prefix = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/message-ordinal/",
+        catalog.generation
+    ));
+    for (key, _) in session
+        .transaction
+        .scan(&prefix, &prefix_end(&prefix), 128)
+        .await
+        .unwrap()
+    {
+        session.transaction.delete(key).await.unwrap();
+    }
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("ordinal".into(), int_cell(-3));
+    assert!(matches!(
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row).await,
+        Err(Error::IncompatibleStore)
+    ));
+    app.finish("damage", session, Err::<(), _>(Error::IncompatibleStore))
+        .await
+        .unwrap_err();
+    drop(app);
+    store.shutdown().await.unwrap();
+    println!(
+        "v2->v3 indexed replay: bounded <=32 rows/page, interleaved writes, interruption/reopen, idempotent counters and strict missing-witness refusal"
+    );
+}
+
+#[tokio::test]
+async fn indexes_094_native_matches_sqlite_shared_vectors_and_point_selection() {
+    let vectors: Value =
+        serde_json::from_str(include_str!("fixtures/indexes-093-094.json")).unwrap();
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("write").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let mut row = index_094_row(
+            ITEMS,
+            case["id"].as_str().unwrap(),
+            case["thread"].as_str().unwrap(),
+            case["raw"].as_str().unwrap(),
+        );
+        row.insert(
+            "ordinal".into(),
+            int_cell(case["ordinal"].as_i64().unwrap()),
+        );
+        row.insert("type".into(), text_cell(case["kind"].as_str().unwrap()));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+    }
+    let found = read_index::message_ordinals(&mut session, "thread", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        json!(found.into_iter().collect::<Vec<_>>()),
+        vectors["expected"]
+    );
+    let ids = std::collections::BTreeSet::from(["a".into(), "missing".into()]);
+    assert_eq!(
+        read_index::message_ordinals(&mut session, "thread", Some(&ids))
+            .await
+            .unwrap(),
+        std::collections::BTreeMap::from([("a".into(), -7)])
+    );
+    app.finish("write", session, Ok(())).await.unwrap();
+    app.rollback("write").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn batch_095_inline_flag_matches_sqlite_and_live_writes_follow_rollback_reopen() {
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/batch-095-096.json")).unwrap();
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("vectors").await.unwrap();
+    let mut session = app.take("vectors").unwrap();
+    for (i, case) in vectors["inline"].as_array().unwrap().iter().enumerate() {
+        let mut row = index_094_row(
+            ITEMS,
+            &format!("case-{i}"),
+            "thread",
+            case["raw"].as_str().unwrap(),
+        );
+        row.insert("type".into(), text_cell(case["kind"].as_str().unwrap()));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+        let stored = read_row(
+            &mut session.transaction,
+            &session.catalog,
+            ITEMS,
+            &[text_cell(&format!("case-{i}"))],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            integer(&stored.row, "inline_work_output").unwrap(),
+            case["expected"].as_i64().unwrap(),
+            "case {i}"
+        );
+    }
+    app.finish("vectors", session, Ok(())).await.unwrap();
+    app.rollback("vectors").await.unwrap();
+    let tool = |marker: bool| json!({"id":"tool","threadId":"thread","runId":null,"nodeId":null,"providerThreadId":null,"providerTurnId":null,"parentItemId":null,"ordinal":1,"type":"dynamic_tool","status":"completed","updatedAt":NOW,"toolName":if marker {"send_to_user"}else{"ordinary"}});
+    app.begin("write").await.unwrap();
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "thread", tool(true)),
+    )
+    .await
+    .unwrap();
+    app.savepoint("write", "saved").await.unwrap();
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "thread", tool(false)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        integer(&get(&mut app, ITEMS, "tool").await, "inline_work_output").unwrap(),
+        0
+    );
+    app.rollback_to("write", "saved").await.unwrap();
+    app.release("write", "saved").await.unwrap();
+    assert_eq!(
+        integer(&get(&mut app, ITEMS, "tool").await, "inline_work_output").unwrap(),
+        1
+    );
+    app.commit("write").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("read").await.unwrap();
+    let query = serde_json::from_value(
+        json!({"kind":"timeline","thread_id":"thread","include_persistent_output":true}),
+    )
+    .unwrap();
+    let timeline = app.projection_window_query("read", query).await.unwrap();
+    assert_eq!(timeline[0]["persistent_output"], 1);
+    app.rollback("read").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
 }

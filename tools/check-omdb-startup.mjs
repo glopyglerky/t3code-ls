@@ -29,8 +29,8 @@ const checks = [];
 const fixture = await createFixture();
 const generationIdentity = {
   engine: "omdb",
-  engine_version: "4.5.0",
-  engine_revision: "b2ff031398b1f0a793a352db7a699575b5d4d3d4",
+  engine_version: "5.0.1",
+  engine_revision: "7198309c979dee298d78611e3c3f01303b47b083",
   layout: "t3-application-keyspace-v1",
   schema_version: 1,
 };
@@ -105,8 +105,8 @@ try {
         { operation: "application_migrations" },
         Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
       );
-      NodeAssert.equal(migrations.length, 89);
-      NodeAssert.equal(migrations.at(-1).id, "89");
+      NodeAssert.equal(migrations.length, 91);
+      NodeAssert.equal(migrations.at(-1).id, "91");
       const locks = yield* NativeOwnership.make(executable);
       yield* locks.acquire(NodePath.join(fixture.root, "server-owner.sqlite"));
     }),
@@ -118,7 +118,7 @@ try {
   await NodeFSP.writeFile(refusedInspector, `#!/bin/sh\nIFS= read -r request || exit 74\nprintf 'x\\n' >> ${quotedLog}\nexit 73\n`, { mode: 0o700 });
   await run(({ client, migrationWitness }) =>
     client.withTransaction(Effect.gen(function* () {
-      NodeAssert.deepEqual(migrationWitness, { databasePath: fixture.databasePath, head: 89 });
+      NodeAssert.deepEqual(migrationWitness, { databasePath: fixture.databasePath, head: 91 });
       const refused = NodeChildProcess.spawnSync(refusedInspector, ["read-only-local", fixture.databasePath], {
         input: JSON.stringify({ operation: "application_migrations" }) + "\n",
         env: {}, encoding: "utf8", timeout: 5_000, maxBuffer: 8192, killSignal: "SIGKILL",
@@ -129,7 +129,7 @@ try {
         const environment = yield* ServerEnvironment.ServerEnvironment;
         const first = yield* environment.getDescriptor;
         const second = yield* environment.getDescriptor;
-        NodeAssert.equal(first.databaseMigration, 89);
+        NodeAssert.equal(first.databaseMigration, 91);
         NodeAssert.deepEqual(second, first);
       }).pipe(Effect.provide(ServerEnvironment.layerServing.pipe(
         Layer.provide(Layer.succeed(BootstrappedDatabaseMigration, migrationWitness)),
@@ -196,7 +196,7 @@ try {
   NodeAssert.deepEqual(inspected, nativeRequest(executable, fixture, "inspect", {
     operation: "application_migrations",
   }));
-  NodeAssert.equal(inspected.at(-1).id, "89");
+  NodeAssert.equal(inspected.at(-1).id, "91");
   NodeAssert.equal(hash(await NodeFSP.readFile(fixture.databasePath)), beforeInspection);
   checks.push("Read-only startup inspection returns the committed migration list without writing the file");
 } finally {

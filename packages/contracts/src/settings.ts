@@ -1267,6 +1267,13 @@ export const DatabaseStorageStatus = Schema.Struct({
   databaseBytes: Schema.Number,
   /** Free pages inside the file that an offline VACUUM (or incremental auto_vacuum) returns to disk. */
   reclaimableBytes: Schema.Number,
+  /** Native allocator accounting; not a promise of physical file shrinkage. */
+  reusableBytes: Schema.optionalKey(Schema.Number),
+  storedBytes: Schema.optionalKey(Schema.Number),
+  metadataBytes: Schema.optionalKey(Schema.Number),
+  filesystemBytes: Schema.optionalKey(Schema.Number),
+  fragmentedBytes: Schema.optionalKey(Schema.Number),
+  allocatedBytes: Schema.optionalKey(Schema.Number),
   /** False on databases created before incremental auto_vacuum; `t3 doctor` converts them. */
   incrementalVacuumEnabled: Schema.Boolean,
   /** Run on the host while offline. */
@@ -1362,6 +1369,8 @@ export const ServerSettings = Schema.Struct({
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** Opt into expiring old tool output on hosts that support it. */
+  deleteOldToolCalls: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** macOS only, Labs beta: clone new worktrees from a cached checkout instead of writing every file. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Server-maintained history keeps old worktrees eligible for cleanup and review diffs. */
@@ -1824,6 +1833,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
+  deleteOldToolCalls: Schema.optionalKey(Schema.Boolean),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),

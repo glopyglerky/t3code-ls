@@ -346,7 +346,13 @@ struct Header {
     search_delete_witness: bool,
 }
 
-fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Import,
+    Preflight,
+}
+
+fn validate_header(value: &Value, limits: ImportLimits, purpose: Purpose) -> Result<Header> {
     fields(
         value,
         &[
@@ -366,7 +372,11 @@ fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
         &["searchIndex", "searchDeleteWitness"],
     )?;
     let version = number(value, "version")?;
-    if string(value, "format")? != FORMAT
+    let format = match purpose {
+        Purpose::Import => FORMAT,
+        Purpose::Preflight => "t3-code-ls/sqlite-preflight",
+    };
+    if string(value, "format")? != format
         || ![1, 2].contains(&version)
         || string(value, "sqliteVersion")?.is_empty()
     {
@@ -411,7 +421,20 @@ fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
         }
         previous = Some(name);
     }
-    if version == 2 && search_index != excluded.contains("orchestration_v2_message_search") {
+    if purpose == Purpose::Preflight {
+        if version != 2
+            || search_index
+            || !search_delete_witness
+            || excluded.iter().any(|name| {
+                !matches!(
+                    name.as_str(),
+                    "orchestration_v2_message_search" | "orchestration_v2_message_cjk_search"
+                )
+            })
+        {
+            return invalid("invalid preflight search metadata");
+        }
+    } else if version == 2 && search_index != excluded.contains("orchestration_v2_message_search") {
         return invalid("search index presence disagrees with derived tables");
     }
     let mut schema_names = HashSet::new();
@@ -435,6 +458,15 @@ fn validate_header(value: &Value, limits: ImportLimits) -> Result<Header> {
                 return invalid("table schema owner mismatch");
             }
             table_schema.insert(name.to_owned(), string(entry, "sql")?.to_owned());
+        }
+    }
+    if purpose == Purpose::Preflight {
+        for name in &excluded {
+            for suffix in ["data", "idx", "docsize", "config"] {
+                if !table_schema.contains_key(&format!("{name}_{suffix}")) {
+                    return invalid("incomplete preflight search index");
+                }
+            }
         }
     }
     if table_schema.len() > limits.max_tables
@@ -582,11 +614,64 @@ fn finish_table(current: &mut Option<TableState>, tables: &mut Vec<Value>) -> Re
 }
 
 pub(crate) fn validate_reader<R: BufRead>(
+    reader: R,
+    limits: ImportLimits,
+    on_line: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<ExportSummary> {
+    validate_stream(reader, limits.validate()?, Purpose::Import, None, on_line)
+}
+
+/// Check a bounded offline stream without writing an archive, starting a
+/// transaction, expanding postings or raising the application import limits.
+pub fn validate_sqlite_preflight(reader: impl BufRead) -> Result<ExportSummary> {
+    preflight(reader, None)
+}
+
+/// Counters for canonical row records, including their terminating newlines.
+/// The report contains neither table names nor values. Treat digests as private.
+/// It is diagnostic evidence only, never a receipt authorizing activation.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PreflightTable {
+    pub name_sha256: String,
+    pub definition_sha256: String,
+    pub rows_sha256: String,
+    pub row_count: u64,
+    pub row_bytes: u64,
+    pub largest_row_bytes: u64,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PreflightReport {
+    pub summary: ExportSummary,
+    pub tables: Vec<PreflightTable>,
+}
+
+/// Compare independently streamed recovery copies without staging a second
+/// export. Return nothing until every table, checksum and EOF is verified.
+pub fn inspect_sqlite_preflight(reader: impl BufRead) -> Result<PreflightReport> {
+    let mut tables = Vec::new();
+    let summary = preflight(reader, Some(&mut tables))?;
+    Ok(PreflightReport { summary, tables })
+}
+
+fn preflight(
+    reader: impl BufRead,
+    audit: Option<&mut Vec<PreflightTable>>,
+) -> Result<ExportSummary> {
+    let limits = ImportLimits {
+        max_bytes: 32 * 1024 * 1024 * 1024,
+        ..ImportLimits::default()
+    };
+    validate_stream(reader, limits, Purpose::Preflight, audit, |_| Ok(()))
+}
+
+fn validate_stream<R: BufRead>(
     mut reader: R,
     limits: ImportLimits,
+    purpose: Purpose,
+    mut audit: Option<&mut Vec<PreflightTable>>,
     mut on_line: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<ExportSummary> {
-    let limits = limits.validate()?;
     let mut export_hash = Sha256::new();
     let mut file_hash = Sha256::new();
     let mut header = None;
@@ -606,8 +691,11 @@ pub(crate) fn validate_reader<R: BufRead>(
     let mut search_survivors = 0u64;
     let mut previous_document: Option<i64> = None;
     let mut previous_survivor: Option<(String, i64, u64)> = None;
+    // Keep two bounded scratch buffers across rows. Neither escapes the callback.
+    let mut line = Vec::new();
+    let mut encoded = Vec::new();
     loop {
-        let mut line = Vec::new();
+        line.clear();
         let count = reader
             .by_ref()
             .take((limits.max_line_bytes + 1) as u64)
@@ -630,7 +718,8 @@ pub(crate) fn validate_reader<R: BufRead>(
             Error::Invalid("SQLite export: malformed JSON or duplicate object key".into())
         })?;
         let value = unique.0;
-        let mut encoded = Vec::with_capacity(line.len());
+        encoded.clear();
+        encoded.reserve(line.len());
         canonical(&value, &mut encoded);
         encoded.push(b'\n');
         if encoded != line {
@@ -655,6 +744,16 @@ pub(crate) fn validate_reader<R: BufRead>(
                     }
                     if tables.len() >= limits.max_tables {
                         return invalid("table limit exceeded");
+                    }
+                    if let Some(report) = audit.as_deref_mut() {
+                        report.push(PreflightTable {
+                            name_sha256: hash(table.name.as_bytes()),
+                            definition_sha256: hash(&line),
+                            rows_sha256: String::new(),
+                            row_count: table.expected_rows,
+                            row_bytes: 0,
+                            largest_row_bytes: 0,
+                        });
                     }
                     current = Some(table);
                 }
@@ -714,6 +813,12 @@ pub(crate) fn validate_reader<R: BufRead>(
                     rows += 1;
                     if rows > limits.max_rows {
                         return invalid("row limit exceeded");
+                    }
+                    if let Some(report) = audit.as_deref_mut() {
+                        let row = report.last_mut().ok_or(Error::IncompatibleStore)?;
+                        // Every row is already charged to the bounded stream.
+                        row.row_bytes += count as u64;
+                        row.largest_row_bytes = row.largest_row_bytes.max(count as u64);
                     }
                     table.hash.update(&line);
                 }
@@ -831,7 +936,7 @@ pub(crate) fn validate_reader<R: BufRead>(
             if kind != "header" {
                 return invalid("first record must be the header");
             }
-            header = Some(validate_header(&value, limits)?);
+            header = Some(validate_header(&value, limits, purpose)?);
         }
         if kind != "manifest" {
             export_hash.update(&line);
@@ -841,6 +946,14 @@ pub(crate) fn validate_reader<R: BufRead>(
     let Some(export_sha256) = manifest else {
         return invalid("final manifest is missing");
     };
+    if let Some(report) = audit {
+        if report.len() != tables.len() {
+            return Err(Error::IncompatibleStore);
+        }
+        for (record, table) in report.iter_mut().zip(&tables) {
+            record.rows_sha256 = string(table, "sha256")?.to_owned();
+        }
+    }
     Ok(ExportSummary {
         export_sha256,
         file_sha256: hex(&file_hash.finalize()),
@@ -1359,6 +1472,72 @@ mod tests {
             "sha256":hash(&bytes),"searchIndex":{"postingCount":postings.len(),"sha256":hash(&posting_bytes)}});
         bytes.extend(line(&manifest));
         bytes
+    }
+
+    #[test]
+    fn preflight_is_disjoint_from_import_and_requires_all_recorded_shadows() {
+        let original = version_two_fixture(&["11"], &[]);
+        assert!(validate_sqlite_preflight(original.as_slice()).is_err());
+        let mut records: Vec<Value> = std::str::from_utf8(&original)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        let mut manifest = records.pop().unwrap();
+        records[0]["format"] = json!("t3-code-ls/sqlite-preflight");
+        records[0]["searchIndex"] = json!(false);
+        records[0]["searchDeleteWitness"] = json!(true);
+        records[0]["excludedDerivedTables"] = json!([]);
+        manifest["searchDeleteWitness"] =
+            json!({"documentCount":0,"survivorPostingCount":0,"sha256":hash(&[])});
+        let mut encode = |records: &[Value]| {
+            let mut bytes: Vec<u8> = records.iter().flat_map(line).collect();
+            manifest["sha256"] = json!(hash(&bytes));
+            bytes.extend(line(&manifest));
+            bytes
+        };
+        let bytes = encode(&records);
+        let report = inspect_sqlite_preflight(bytes.as_slice()).unwrap();
+        assert_eq!(
+            report.summary,
+            validate_sqlite_preflight(bytes.as_slice()).unwrap()
+        );
+        assert_eq!(
+            report.tables,
+            vec![PreflightTable {
+                name_sha256: hash(b"records"),
+                definition_sha256: hash(&line(&records[1])),
+                rows_sha256: hash(&line(&records[2])),
+                row_count: 1,
+                row_bytes: line(&records[2]).len() as u64,
+                largest_row_bytes: line(&records[2]).len() as u64,
+            }]
+        );
+        assert!(!serde_json::to_string(&report).unwrap().contains("records"));
+        assert!(inspect_sqlite_preflight(original.as_slice()).is_err());
+        assert!(inspect_sqlite_preflight(&bytes[..bytes.len() - 1]).is_err());
+        let mut extra = bytes.clone();
+        extra.extend_from_slice(b"{}\n");
+        assert!(inspect_sqlite_preflight(extra.as_slice()).is_err());
+        assert_eq!(
+            validate_sqlite_preflight(bytes.as_slice())
+                .unwrap()
+                .row_count,
+            1
+        );
+        assert!(validate_reader(bytes.as_slice(), ImportLimits::default(), |_| Ok(())).is_err());
+        for excluded in ["orchestration_v2_message_cjk_search", "unexpected"] {
+            records[0]["excludedDerivedTables"] = json!([excluded]);
+            assert!(validate_sqlite_preflight(encode(&records).as_slice()).is_err());
+        }
+        assert!(
+            ImportLimits {
+                max_bytes: 5_u64 << 30,
+                ..ImportLimits::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     fn deletion_witness_fixture(witness: &[Value], complete: bool) -> Vec<u8> {

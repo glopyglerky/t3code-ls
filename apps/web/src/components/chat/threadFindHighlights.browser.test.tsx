@@ -20,4 +20,18 @@ describe("collectThreadFindRanges", () => {
       [2, "const"],
     ]);
   });
+  it("keeps source boundaries when matches span nodes or change length", () => {
+    const accented = row("<span>cafe</span><em>\u0301</em> café.");
+    expect(collectThreadFindRanges(accented, "café").map(({ range }) => range.toString())).toEqual([
+      "cafe\u0301",
+      "café",
+    ]);
+    expect(
+      collectThreadFindRanges(accented, "cafe\u0301").map(({ range }) => range.toString()),
+    ).toEqual(["cafe\u0301", "café"]);
+    const code = row("<pre>use    <span>client</span>. use client!</pre>");
+    expect(
+      collectThreadFindRanges(code, "use client").map(({ range }) => range.toString()),
+    ).toEqual(["use    client", "use client"]);
+  });
 });

@@ -1,0 +1,50 @@
+{
+  "repository": "pingdotgg/t3code",
+  "main": "c708f6122a18e22508a74bc573147d930d4ca980",
+  "nightly": {
+    "tag": "v0.1.19-nightly.20261231.7071",
+    "commit": "d2e6487045597eac7601be7837503b8e280b368d",
+    "release_id": 505207588
+  },
+  "source_base": "f0de23f58d6fc6d75f6c44a144b777aa2156bece",
+  "integrated": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified": null,
+  "migration_head": 96,
+  "paths": [
+    {
+      "path": "apps/server/src/persistence/Migrations/095_TurnItemInlineWorkOutput.ts",
+      "main_blob": "731dbcc7df1cc0facd64b3d08cb05d2fc4dfad88",
+      "nightly_blob": "731dbcc7df1cc0facd64b3d08cb05d2fc4dfad88",
+      "disposition": "direct-integration-and-native-translation"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations/096_RepairStaleTitleRegeneration.ts",
+      "main_blob": "b2fc9bfb6733879e7748ccada9c0424811d1c796",
+      "nightly_blob": "b2fc9bfb6733879e7748ccada9c0424811d1c796",
+      "disposition": "direct-integration-and-native-translation"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations/097_IssueTrackerBindings.ts",
+      "main_blob": "6eb450c0cc83d23179da9ea0552fabb9c5e9db24",
+      "nightly_blob": "6eb450c0cc83d23179da9ea0552fabb9c5e9db24",
+      "disposition": "unresolved"
+    }
+  ],
+  "scope": "Native stored inline-output predicate, guarded stale title repair and one-copy fused historical upgrade through96. Historical lineages remain exact; no pin promotion.",
+  "supported_predecessors": [
+    80,
+    88,
+    89,
+    91,
+    92,
+    93,
+    94,
+    95
+  ],
+  "remaining": [
+    "097 and later unregistered: latest issue-binding runtime also requires later103/109 owners/contracts; schema-only scaffolding is not integration.",
+    "Real or out-of-range numeric title request IDs explicitly refuse before publication; branded string request IDs and exact integer/boolean/compound SQL text cases are covered.",
+    "One generation copy and one fused canonical pass per attempt; projection rebuild, title outbox pass and schema80 project-event dependency pass remain. Interrupted attempts recopy current original.",
+    "Linux, generator/adapter and product-performance acceptance are external; no prior sealed evidence changed."
+  ]
+}

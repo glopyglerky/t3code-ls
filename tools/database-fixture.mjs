@@ -11,7 +11,7 @@ export async function createFixture({
   return {
     root,
     databasePath,
-    engineLabel: "redb 4.5.0 / MultiWriter / Immediate",
+    engineLabel: "redb 5.0.1 / MultiWriter / Immediate",
     cliArgs(mode = "connect") {
       if (mode === "initialize") return ["initialize-local", databasePath];
       if (mode === "connect") return ["local", databasePath];

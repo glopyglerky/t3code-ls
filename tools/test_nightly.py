@@ -29,7 +29,115 @@ def api(fixtures):
     return get, calls
 
 
+class ReleaseConnection(unittest.TestCase):
+    def page(self, nodes, total, more=False, cursor=None):
+        return {"data": {"repository": {"databaseId": nightly.REPOSITORY_ID, "releases": {
+            "nodes": nodes, "totalCount": total,
+            "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}
+
+    def node(self, n, **extra):
+        return {"databaseId": n, "tagName": f"v0.1.8-nightly.20261108.{n}",
+                "isDraft": False, "isPrerelease": True,
+                "publishedAt": "2026-11-08T12:24:26Z", **extra}
+
+    def test_all_1027_releases_are_covered_and_publication_still_wins(self):
+        calls = []
+
+        def query(document, variables):
+            self.assertEqual(document, nightly.RELEASE_QUERY)
+            calls.append(variables["after"])
+            start = 0 if variables["after"] is None else int(variables["after"])
+            end = min(start + 100, 1027)
+            nodes = [self.node(i + 1) for i in range(start, end)]
+            if end == 1027:
+                nodes[-1]["publishedAt"] = "2026-11-09T00:00:00Z"
+            return self.page(nodes, 1027, end < 1027, str(end))
+        rows = nightly.graphql_releases(query)
+        self.assertEqual(len(rows), 1027)
+        self.assertEqual(len(calls), 11)
+        self.assertEqual(nightly.latest_nightly(rows)["release_id"], 1027)
+
+    def test_partial_errors_and_invalid_identity_never_produce_a_floor(self):
+        first = self.page([self.node(1)], 2, True, "next")
+        bad = [self.page([], 2), self.page([self.node(1)], 2),
+               self.page([self.node(2)], 3), self.page([self.node(2)], 2, True, "next"),
+               {"data": first["data"], "errors": [{"message": "partial"}]},
+               {"data": {"repository": None}},
+               self.page([self.node(True)], 2), self.page([self.node(2)], True)]
+        wrong = self.page([self.node(2)], 2)
+        wrong["data"]["repository"]["databaseId"] = 99
+        bad.append(wrong)
+        for page in bad:
+            with self.subTest(page=page), self.assertRaises(nightly.TrackingError):
+                iterator = iter([first, page])
+                nightly.graphql_releases(lambda *_: next(iterator))
+        with self.assertRaises(nightly.TrackingError):
+            nightly.graphql_releases(lambda *_: first, max_pages=1)
+        self.assertEqual(nightly.graphql_releases(lambda *_: self.page([], 0)), [])
+
+    def test_terminal_page_and_error_shapes_are_validated(self):
+        first = self.page([self.node(1)], 2, True, "next")
+        for last in [self.page([self.node(2)], 2),
+                     self.page([self.node(2)], 2, False, "next")]:
+            with self.subTest(last=last), self.assertRaises(nightly.TrackingError):
+                pages = iter([first, last])
+                nightly.graphql_releases(lambda *_: next(pages))
+        for malformed in [None, {}, "", 0]:
+            result = self.page([], 0)
+            result["errors"] = malformed
+            with self.subTest(errors=malformed), self.assertRaises(nightly.TrackingError):
+                nightly.graphql_releases(lambda *_: result)
+
+    def test_cli_host_is_pinned_and_failure_output_is_redacted(self):
+        with patch.object(nightly.subprocess, "run") as run:
+            run.return_value.stdout = b'{"data":{}}'
+            nightly.GitHub().graphql(nightly.RELEASE_QUERY, {"after": None})
+            args = run.call_args.args[0]
+            self.assertEqual(args, ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"])
+            run.side_effect = subprocess.CalledProcessError(1, args, stderr=b"private account details")
+            with self.assertRaises(nightly.TrackingError) as caught:
+                nightly.GitHub().graphql(nightly.RELEASE_QUERY, {"after": None})
+            self.assertNotIn("private account details", str(caught.exception))
+
+    def test_release_query_failure_has_no_partial_rest_fallback(self):
+        with patch.object(nightly.GitHub, "graphql", side_effect=nightly.TrackingError("unavailable")), \
+                patch.object(nightly, "all_releases") as rest:
+            with self.assertRaises(nightly.TrackingError):
+                nightly.GitHub().releases()
+            rest.assert_not_called()
+
+    def test_cli_response_limit_is_enforced(self):
+        with patch.object(nightly.subprocess, "run") as run:
+            run.return_value.stdout = b" " * (4 * 1024 * 1024 + 1)
+            with self.assertRaisesRegex(nightly.TrackingError, "safety limit"):
+                nightly.GitHub().graphql(nightly.RELEASE_QUERY, {"after": None})
+
+    def test_missing_cli_and_direct_api_errors_stay_closed(self):
+        with patch.object(nightly.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaises(nightly.TrackingError):
+                nightly.GitHub().releases()
+        client = nightly.GitHub("fixture-token")
+        with patch.object(client.opener, "open", side_effect=nightly.HTTPError(
+                "https://api.github.com/graphql", 403, "refused", {}, None)):
+            with self.assertRaises(nightly.TrackingError):
+                client.releases()
+
+
+
 class NightlyMetadata(unittest.TestCase):
+    def test_live_floor_uses_published_release_and_exact_main(self):
+        def get(url):
+            if "releases?" in url:
+                return [release()], {}
+            ref = url.split("/git/ref/")[1]
+            return {"ref": "refs/" + ref, "object": {"type": "commit",
+                    "sha": ("b" if ref == "heads/main" else "a") * 40}}, {}
+
+        self.assertEqual(nightly.current_performance_floor(get), {
+            "main": "b"*40, "nightly": "a"*40, "tag": release()["tag_name"], "releaseId": 1})
+        with self.assertRaises(nightly.TrackingError):
+            nightly.current_performance_floor(lambda url: get(url.replace("heads/main", "heads/other")))
+
     def test_selects_published_nightly_across_every_page(self):
         first = f"{nightly.API}/releases?per_page=100"
         second = f"{nightly.API}/releases?per_page=100&page=2"
@@ -165,6 +273,29 @@ class ImmutableSnapshots(unittest.TestCase):
             "source_url": f"https://github.com/{nightly.REPOSITORY}/commit/{commit}",
         }, commit)
 
+    def test_release_binds_both_tips_and_immutable_locks(self):
+        self.write_port_map()
+        (self.root / "upstream.lock.json").write_text(json.dumps(self.lock))
+        candidate = self.commit("LS")
+        self.run_git("checkout", "--detach", self.base)
+        (self.root / "CONTRIBUTING.md").write_text("non-product")
+        docs = self.commit("docs")
+        current = {"main": docs, "nightly": self.base}
+        nightly.check_performance_floor(self.root, current, self.base, candidate)
+        with self.assertRaisesRegex(nightly.TrackingError, "nightly"):
+            nightly.check_performance_floor(self.root, dict(current, nightly=candidate), self.base, candidate)
+        with self.assertRaises(nightly.TrackingError):
+            nightly.check_performance_floor(self.root, current, self.base, docs)
+        (self.root / "apps/server/source.txt").rename(self.root / "CODE_OF_CONDUCT.md")
+        changed = self.commit("renamed runtime")
+        with self.assertRaisesRegex(nightly.TrackingError, "inputs changed"):
+            nightly.check_performance_floor(self.root, dict(current, main=changed), self.base, candidate)
+        self.run_git("checkout", "--detach", candidate)
+        self.write_port_map()
+        (self.root / "port-map.json").write_text(json.dumps({"integrated_upstream_commit": changed}))
+        with self.assertRaisesRegex(nightly.TrackingError, "integration"):
+            nightly.check_performance_floor(self.root, current, self.base, self.commit("wrong map"))
+
     def test_default_branch_lock_has_immutable_source_without_release_identity(self):
         lock = self.default_branch_lock(self.base)
         output = self.root / "lock.json"
@@ -239,10 +370,11 @@ class ImmutableSnapshots(unittest.TestCase):
         })
         with patch.object(nightly, "GitHub") as github, patch("sys.stdout"):
             github.return_value.get.side_effect = get
+            github.return_value.releases.return_value = [release()]
             status = nightly.main(["check", "--repo-root", str(self.root), "--lock", str(output),
                                    "--output", str(report_path)])
         self.assertEqual(status, 0)
-        self.assertEqual(calls, [releases_url, tag_url])
+        self.assertEqual(calls, [tag_url])
         result = json.loads(report_path.read_text())
         self.assertEqual(result["state"], "already_integrated")
         self.assertFalse(result["requires_review"])
@@ -484,7 +616,7 @@ class ImmutableSnapshots(unittest.TestCase):
         report_path = self.root / "report.json"
         nightly.write_json(output, self.lock)
         older = release("v0.1.8-nightly.20261101.4000", "2026-11-01T00:00:00Z", 1)
-        with patch.object(nightly, "all_releases", return_value=[older]), patch("sys.stderr"):
+        with patch.object(nightly.GitHub, "releases", return_value=[older]), patch("sys.stderr"):
             status = nightly.main(["check", "--repo-root", str(self.root), "--lock", str(output),
                                    "--output", str(report_path)])
         self.assertEqual(status, 1)
@@ -502,7 +634,7 @@ class ImmutableSnapshots(unittest.TestCase):
 
         for releases in ([release()], [release(), newer]):
             with self.subTest(newest=releases[-1]["tag_name"]), \
-                    patch.object(nightly, "all_releases", return_value=releases), \
+                    patch.object(nightly.GitHub, "releases", return_value=releases), \
                     patch.object(nightly, "resolve_tag", side_effect=resolve), patch("sys.stderr"):
                 status = nightly.main(["check", "--repo-root", str(self.root), "--lock", str(output),
                                        "--output", str(report_path)])

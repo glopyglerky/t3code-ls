@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "lib": ["ESNext", "esnext.disposable"]
+  },
+  "files": [
+    "../apps/server/src/peer/RemoteDelegation.ts",
+    "../apps/server/src/peer/RemoteDelegation.test.ts",
+    "../apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts",
+    "../apps/server/src/orchestration-v2/RunMetrics.ts",
+    "../apps/server/src/orchestration-v2/RunMetrics.test.ts"
+  ]
+}

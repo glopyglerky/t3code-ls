@@ -55,6 +55,7 @@ jobs:
             tools/fetch-migration-sources.test.mjs \
             tools/hybrid-checks.test.mjs \
             tools/check-acceptance.test.mjs \
+            tools/check-storage-performance-parity.test.mjs \
             tools/omdb-source.test.mjs
       - name: Plan work against the trusted upstream default branch
         run: python3 tools/plan-porting.py --repo-root "$GITHUB_WORKSPACE" --fetch-default --output "$RUNNER_TEMP/porting-plan.json" --summary "$GITHUB_STEP_SUMMARY"
@@ -190,6 +191,14 @@ jobs:
         run: node --test apps/web/scripts/hybrid-client-turn.test.ts apps/web/scripts/hybrid-client-database.test.ts
       - name: Check native selection and build the integration bundles
         run: node tools/check-hybrid.mjs --application "$RUNNER_TEMP/hybrid-proof"
+      - name: Measure the packaged native server on synthetic history (diagnostic only)
+        run: |
+          sudo -n unshare --net -- bash -euc '
+            ip link set dev lo up
+            exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$3" T3_CODE_LS_TEST_TMPDIR="$3" \
+              "$2" tools/collect-storage-performance.mjs "$3/hybrid-proof/storage-performance.json" \
+              --candidate "$4" --histories 100 --pairs 1
+          ' _ "$(id -un)" "$(command -v node)" "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
       - name: Exercise the client with Rust services and durable recovery
         run: node apps/web/scripts/verify-hybrid-client.ts "$RUNNER_TEMP/hybrid-proof/client" native
       - name: Retain application evidence

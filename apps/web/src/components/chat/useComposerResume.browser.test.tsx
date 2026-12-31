@@ -87,6 +87,7 @@ it("continues on the resumed thread's model after the composer moves to another 
 
   expect(await startedTurn.promise).toMatchObject({
     threadId: threadA,
+    message: { text: "", attachments: [] },
     manualContinuationOfRunId: "run:interrupted",
     modelSelection: threadAModel,
   });

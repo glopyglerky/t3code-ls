@@ -5,9 +5,9 @@ import { spawnSync } from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import { applicationDatabase } from "@t3tools/shared/applicationDatabase";
 
-import { migrationManifest } from "./Migrations.ts";
+import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
 
-export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
+export { BUILD_MIGRATION_HEAD };
 
 type RecordedMigrations = ReadonlyArray<{ readonly id: number; readonly name: string }>;
 type MigrationInspection = RecordedMigrations | "recovery_required" | null;

@@ -1519,7 +1519,11 @@
         "apps/server/src/persistence/redb_message_search_text.rs",
         "apps/server/src/persistence/redb_schema_upgrade.rs",
         "apps/server/src/persistence/redb_schema_upgrade_tests.rs",
-        "apps/server/src/persistence/redb_turn_item_counts.rs"
+        "apps/server/src/persistence/redb_turn_item_counts.rs",
+        "apps/server/src/persistence/redb_tool_retention.rs",
+        "apps/server/src/persistence/redb_tool_retention_text.rs",
+        "apps/server/src/persistence/redb_tool_retention_tests.rs",
+        "apps/server/src/persistence/retention-text-oracle.json"
       ],
       "adapter_paths": [
         ".github/workflows/hybrid.yml",
@@ -1606,6 +1610,8 @@
         "apps/server/src/persistence/DatabaseStorage.ts",
         "apps/server/src/persistence/DatabaseStorageBackend.ts",
         "apps/server/src/persistence/EventRows.ts",
+        "apps/server/src/persistence/Migrations/090_AuthConnectDevices.ts",
+        "apps/server/src/persistence/Migrations/091_AuthConnectDeniedRequests.ts",
         "apps/server/src/persistence/NativeAuthPairingLinks.ts",
         "apps/server/src/persistence/NativeAuthSessions.ts",
         "apps/server/src/persistence/NativeAuxiliaryPersistenceReads.ts",
@@ -1638,6 +1644,7 @@
         "apps/server/src/persistence/migrateSqliteToOmdb.ts",
         "apps/server/src/persistence/omdb-schema-80.json",
         "apps/server/src/persistence/omdb-schema-88.json",
+        "apps/server/src/persistence/omdb-schema-89.json",
         "apps/server/src/persistence/omdb-schema.json",
         "apps/server/src/persistence/sqliteExport.d.mts",
         "apps/server/src/persistence/sqliteExport.mjs",

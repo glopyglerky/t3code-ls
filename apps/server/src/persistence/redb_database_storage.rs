@@ -35,9 +35,27 @@ pub async fn run_forward_owner(home: PathBuf, update_id: String) -> Result<()> {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct StorageFootprint {
+    pub database_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystem_bytes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct StorageStatistics {
     pub database_bytes: u64,
-    /// Guaranteed removable file bytes. Zero until the engine exposes a shrink prediction.
+    pub stored_bytes: u64,
+    pub metadata_bytes: u64,
+    /// File blocks charged by the filesystem. Shared extents can still be counted twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystem_bytes: Option<u64>,
+    /// Snapshot estimate only. Neither guaranteed nor a physical block count.
+    pub estimated_trim_bytes: u64,
+    pub header_bytes: u64,
+    pub internal_fragmented_bytes: u64,
+    pub pinned_bytes: u64,
+    pub pinned_sample_truncated: bool,
+    /// Guaranteed removable file bytes. Estimates do not count toward this.
     pub reclaimable_bytes: u64,
     /// Conservative reusable free-page capacity, not a promise of filesystem shrink.
     pub reusable_bytes: u64,
@@ -56,6 +74,10 @@ pub struct StorageBackup {
 pub struct StorageCompaction {
     pub before_bytes: u64,
     pub after_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_filesystem_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_filesystem_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -835,6 +857,9 @@ async fn backup_trial(home: PathBuf, update_id: String, expected: String) -> Res
     let staging = directory.join(format!("{update_id}.staging"));
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
+            if path_identity(&destination)? == path_identity(&live_path)? {
+                return Err(Error::IncompatibleStore);
+            }
             let (checkpoint, recorded) = checked_checkpoint(&destination).await?;
             if recorded != identity {
                 return Err(Error::IncompatibleStore);
@@ -849,6 +874,19 @@ async fn backup_trial(home: PathBuf, update_id: String, expected: String) -> Res
             }
             if current.rows != backup.rows || current.checksum != backup.checksum {
                 return Err(Error::IncompatibleStore);
+            }
+            #[cfg(unix)]
+            {
+                let file = checkpoint.db.open_verified_offline_file(&destination)?;
+                let (_, links) = trial_file_identity(&file)?;
+                let published_identity = path_identity(&destination)?;
+                if links != 1
+                    && !(links == 2
+                        && path_identity(&staging)
+                            .is_ok_and(|identity| identity == published_identity))
+                {
+                    return Err(Error::IncompatibleStore);
+                }
             }
             sync_publication(&directory, &runtime).map_err(|_| Error::UnknownCommit)?;
             owner.verify_native()?;
@@ -867,15 +905,62 @@ async fn backup_trial(home: PathBuf, update_id: String, expected: String) -> Res
         Err(error) => return Err(io_error(error)),
     }
 
-    match fs::remove_file(&staging) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    // Keep a recovered stage locked through publication. An unrecognized stage
+    // is evidence to preserve, not disposable scratch to delete and recopy.
+    #[cfg(unix)]
+    let mut recovered = None;
+    let (backup, staged_identity, reused) = match fs::symlink_metadata(&staging) {
+        Ok(_) => {
+            #[cfg(unix)]
+            {
+                let saved = receipt.as_ref().ok_or(Error::IncompatibleStore)?;
+                if path_identity(&staging)? == path_identity(&live_path)? {
+                    return Err(Error::IncompatibleStore);
+                }
+                let checkpoint = Store {
+                    db: Backend::open_bounded_offline_snapshot(&staging, MAX_TRIAL_FILE_BYTES)
+                        .await?,
+                };
+                if checked_generation(&checkpoint).await? != identity {
+                    return Err(Error::IncompatibleStore);
+                }
+                let file = checkpoint.db.open_verified_offline_file(&staging)?;
+                if trial_file_identity(&file)?.1 != 1 {
+                    return Err(Error::IncompatibleStore);
+                }
+                let backup = checkpoint.db.bounded_storage_fingerprint().await?;
+                let current = source.db.bounded_storage_fingerprint().await?;
+                if backup.rows != saved.snapshot.rows
+                    || backup.checksum != saved.snapshot.checksum
+                    || backup.rows != current.rows
+                    || backup.checksum != current.checksum
+                {
+                    return Err(Error::IncompatibleStore);
+                }
+                file.sync_all().map_err(io_error)?;
+                let staged_identity = path_identity(&staging)?;
+                checkpoint.db.verify_identity()?;
+                recovered = Some(checkpoint);
+                (backup, staged_identity, true)
+            }
+            #[cfg(not(unix))]
+            return Err(Error::IncompatibleStore);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let (backup, identity) = source.db.storage_backup(staging.clone()).await?;
+            (backup, identity, false)
+        }
         Err(error) => return Err(io_error(error)),
-    }
-    let (backup, staged_identity) = source.db.storage_backup(staging.clone()).await?;
+    };
+    #[cfg(all(test, unix))]
+    tests::interrupt_trial_backup("verified");
     let published = (|| {
         owner.verify_native()?;
         source.db.verify_identity()?;
+        #[cfg(unix)]
+        if let Some(checkpoint) = &recovered {
+            checkpoint.db.verify_identity()?;
+        }
         if path_identity(&staging)? != staged_identity {
             return Err(Error::IncompatibleStore);
         }
@@ -899,8 +984,12 @@ async fn backup_trial(home: PathBuf, update_id: String, expected: String) -> Res
             // Bind the update ID to this stopped file before making the backup visible.
             sync_publication(&directory, &runtime).map_err(|_| Error::UnknownCommit)?;
         }
+        #[cfg(all(test, unix))]
+        tests::interrupt_trial_backup("receipt");
         // A hard link publishes the verified file without replacing a prior backup.
         fs::hard_link(&staging, &destination).map_err(io_error)?;
+        #[cfg(all(test, unix))]
+        tests::interrupt_trial_backup("linked");
         sync_publication(&directory, &runtime).map_err(|_| Error::UnknownCommit)?;
         owner.verify_native().map_err(|_| Error::UnknownCommit)?;
         source
@@ -912,12 +1001,14 @@ async fn backup_trial(home: PathBuf, update_id: String, expected: String) -> Res
         }
         Ok(TrialBackup {
             backup,
-            reused: false,
+            reused,
             #[cfg(unix)]
             database,
         })
     })();
-    remove_owned_staging(&staging, &staged_identity);
+    if published.is_ok() {
+        remove_owned_staging(&staging, &staged_identity);
+    }
     published
 }
 
@@ -1334,6 +1425,9 @@ impl Store {
         };
         store.metadata().await?;
         Ok(store)
+    }
+    pub async fn storage_footprint(&self) -> Result<StorageFootprint> {
+        self.db.storage_footprint().await
     }
     pub async fn storage_statistics(&self) -> Result<StorageStatistics> {
         self.db.storage_statistics().await
@@ -1769,9 +1863,6 @@ mod tests {
         let database_bytes = fs::read(&fixture.database).unwrap();
         let destination = fixture.backups.join(format!("{UPDATE}.omdb"));
         let staging = fixture.backups.join(format!("{UPDATE}.staging"));
-        fs::create_dir(&fixture.backups).unwrap();
-        fs::write(&staging, b"interrupted pre-publication write").unwrap();
-
         let original = fixture.backup().await.unwrap();
         assert!(!original.reused);
         assert!(!staging.exists());
@@ -1821,8 +1912,12 @@ mod tests {
 
         // Model a stop after the receipt is durable and before the backup link is published.
         fs::rename(&destination, &staging).unwrap();
+        let staged_identity = path_identity(&staging).unwrap();
+        let staged_bytes = fs::read(&staging).unwrap();
         let completed = fixture.backup().await.unwrap();
-        assert!(!completed.reused);
+        assert!(completed.reused);
+        assert_eq!(path_identity(&destination).unwrap(), staged_identity);
+        assert_eq!(fs::read(&destination).unwrap(), staged_bytes);
         assert_eq!(completed.database, original.database);
         assert_eq!(completed.backup.checksum, original.backup.checksum);
         assert_eq!(fs::read(&receipt).unwrap(), receipt_bytes);
@@ -1850,6 +1945,202 @@ mod tests {
         ));
         assert_eq!(fs::read(&destination).unwrap(), checkpoint);
         assert!(!receipt.exists());
+    }
+
+    #[cfg(unix)]
+    pub(super) fn interrupt_trial_backup(boundary: &str) {
+        if std::env::var("T3_TEST_INTERRUPT_TRIAL_BACKUP").as_deref() == Ok(boundary) {
+            std::process::exit(74);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn trial_backup_interrupt_fixture() {
+        let Some(home) = std::env::var_os("T3_TEST_TRIAL_BACKUP_HOME").map(PathBuf::from) else {
+            return;
+        };
+        assert!(
+            home.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("t3-redb-test-")
+        );
+        let catalog = std::env::var("T3_TEST_TRIAL_BACKUP_CATALOG").unwrap();
+        backup_service_trial(home, UPDATE.into(), catalog)
+            .await
+            .unwrap();
+        panic!("backup fixture did not interrupt publication");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn service_trial_backup_recovers_publication_without_recopying() {
+        for boundary in ["verified", "receipt", "linked"] {
+            let fixture = TrialFixture::start().await;
+            let original = fs::read(&fixture.database).unwrap();
+            let destination = fixture.backups.join(format!("{UPDATE}.omdb"));
+            let staging = fixture.backups.join(format!("{UPDATE}.staging"));
+            let receipt = fixture
+                .backups
+                .join(format!("{UPDATE}.backup-receipt-v1.json"));
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "application_storage::tests::trial_backup_interrupt_fixture",
+                    "--nocapture",
+                ])
+                .env("T3_TEST_TRIAL_BACKUP_HOME", &fixture.home)
+                .env("T3_TEST_TRIAL_BACKUP_CATALOG", &fixture.catalog)
+                .env("T3_TEST_INTERRUPT_TRIAL_BACKUP", boundary)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(74), "{boundary}");
+            let identity = path_identity(&staging).unwrap();
+            let bytes = fs::read(&staging).unwrap();
+            assert_ne!(identity, path_identity(&fixture.database).unwrap());
+            if boundary == "verified" {
+                assert!(!receipt.exists());
+                assert!(matches!(
+                    fixture.backup().await,
+                    Err(Error::IncompatibleStore)
+                ));
+                assert_eq!(path_identity(&staging).unwrap(), identity);
+                assert_eq!(fs::read(&staging).unwrap(), bytes);
+                assert!(!destination.exists());
+            } else {
+                let receipt_bytes = fs::read(&receipt).unwrap();
+                let backup = fixture.backup().await.unwrap();
+                assert!(backup.reused);
+                assert_eq!(path_identity(&destination).unwrap(), identity);
+                assert_eq!(fs::read(&destination).unwrap(), bytes);
+                assert_eq!(fs::read(&receipt).unwrap(), receipt_bytes);
+                assert!(!staging.exists());
+                assert!(fixture.backup().await.unwrap().reused);
+            }
+            assert_eq!(fs::read(&fixture.database).unwrap(), original);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn service_trial_backup_preserves_unrecognized_staging() {
+        let fixture = TrialFixture::start().await;
+        fs::create_dir(&fixture.backups).unwrap();
+        let staging = fixture.backups.join(format!("{UPDATE}.staging"));
+        fs::write(&staging, b"unrecognized partial backup").unwrap();
+        let original = fs::read(&fixture.database).unwrap();
+        assert!(matches!(
+            fixture.backup().await,
+            Err(Error::IncompatibleStore)
+        ));
+        assert_eq!(fs::read(&staging).unwrap(), b"unrecognized partial backup");
+        assert_eq!(fs::read(&fixture.database).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn service_trial_backup_preserves_recovery_on_stage_validation_failure() {
+        for fault in ["corrupt", "symlink", "hardlink", "diverged", "reader"] {
+            let fixture = TrialFixture::start().await;
+            fixture.backup().await.unwrap();
+            let destination = fixture.backups.join(format!("{UPDATE}.omdb"));
+            let staging = fixture.backups.join(format!("{UPDATE}.staging"));
+            let independent = fixture.backups.join("independent-recovery.omdb");
+            fs::rename(&destination, &independent).unwrap();
+            let recovery = fs::read(&independent).unwrap();
+            let original = fs::read(&fixture.database).unwrap();
+            match fault {
+                "corrupt" => fs::write(&staging, b"corrupt backup").unwrap(),
+                "symlink" => std::os::unix::fs::symlink(&independent, &staging).unwrap(),
+                "hardlink" => fs::hard_link(&independent, &staging).unwrap(),
+                _ => {
+                    fs::copy(&independent, &staging).unwrap();
+                }
+            }
+            if fault == "diverged" {
+                let store = Store::open_local(&staging).await.unwrap();
+                let mut txn = store.db.begin().await.unwrap();
+                txn.insert(crate::store_key("fixture/diverged"), b"changed".to_vec())
+                    .await
+                    .unwrap();
+                txn.commit().await.unwrap();
+                store.shutdown().await.unwrap();
+            }
+            let staged_bytes = fs::read(&staging).unwrap();
+            let reader = if fault == "reader" {
+                Some(Store::open_read_only(&staging).await.unwrap())
+            } else {
+                None
+            };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(5), fixture.backup())
+                .await
+                .expect("backup recovery must not wait for a reader");
+            if fault == "reader" {
+                assert!(matches!(result, Err(Error::WriterBusy)));
+            } else {
+                assert!(result.is_err(), "{fault}");
+            }
+            assert_eq!(fs::read(&staging).unwrap(), staged_bytes, "{fault}");
+            assert_eq!(fs::read(&independent).unwrap(), recovery, "{fault}");
+            assert_eq!(fs::read(&fixture.database).unwrap(), original, "{fault}");
+            assert!(!destination.exists());
+            if let Some(reader) = reader {
+                reader.shutdown().await.unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn service_trial_backup_refuses_a_backup_alias_of_the_original() {
+        let fixture = TrialFixture::start().await;
+        fixture.backup().await.unwrap();
+        let destination = fixture.backups.join(format!("{UPDATE}.omdb"));
+        let independent = fixture.backups.join("independent-recovery.omdb");
+        fs::rename(&destination, &independent).unwrap();
+        fs::hard_link(&fixture.database, &destination).unwrap();
+        let original = fs::read(&fixture.database).unwrap();
+        let recovery = fs::read(&independent).unwrap();
+        assert!(matches!(
+            fixture.backup().await,
+            Err(Error::IncompatibleStore)
+        ));
+        assert_eq!(fs::read(&fixture.database).unwrap(), original);
+        assert_eq!(fs::read(&independent).unwrap(), recovery);
+        assert_eq!(
+            path_identity(&destination).unwrap(),
+            path_identity(&fixture.database).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn service_trial_backup_stage_recovery_respects_the_scan_budget() {
+        let fixture = TrialFixture::start().await;
+        let store = Store::open_local(&fixture.database).await.unwrap();
+        for key in ["fixture/large-a", "fixture/large-b"] {
+            let mut txn = store.db.begin().await.unwrap();
+            txn.insert(crate::store_key(key), vec![7; crate::MAX_BATCH_BYTES / 2])
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+        }
+        store.shutdown().await.unwrap();
+        fixture.backup().await.unwrap();
+        let destination = fixture.backups.join(format!("{UPDATE}.omdb"));
+        let staging = fixture.backups.join(format!("{UPDATE}.staging"));
+        fs::rename(&destination, &staging).unwrap();
+        let original = fs::read(&fixture.database).unwrap();
+        let recovery = fs::read(&staging).unwrap();
+        assert!(matches!(
+            fixture.backup().await,
+            Err(Error::ResourceLimit(crate::ResourceLimit::ScanBytes))
+        ));
+        assert_eq!(fs::read(&fixture.database).unwrap(), original);
+        assert_eq!(fs::read(&staging).unwrap(), recovery);
+        assert!(!destination.exists());
     }
 
     #[cfg(unix)]
