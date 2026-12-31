@@ -289,6 +289,9 @@ fn compact(name: &str, row: &Map<String, Value>, order: RowOrder) -> Result<Meta
             retained.insert("nativeOpenRemoteDelegatedTask".into(), json!(open));
         }
         if name == ITEMS {
+            if let Some(id) = super::message_index::message_id(raw)? {
+                slim.insert("_native_message_id".into(), text_cell(&id));
+            }
             let mut files = Vec::new();
             if text(row, "type")? == "user_input_request" {
                 // Preserve JSON question-key insertion order, as json_each does.
@@ -406,11 +409,22 @@ pub(super) async fn remove(
     row: &Map<String, Value>,
     order: RowOrder,
     strict: bool,
+    legacy_message_identity: bool,
 ) -> Result<()> {
     let expected = compact(name, row, order)?;
     let key = key(catalog, name, &expected.primary);
     match tx.get(&key).await? {
-        Some(bytes) if decode::<Metadata>(&bytes)? == expected => tx.delete(key).await,
+        Some(bytes) => {
+            let previous: Metadata = decode(&bytes)?;
+            let mut expected = expected;
+            if legacy_message_identity && !previous.row.contains_key("_native_message_id") {
+                expected.row.remove("_native_message_id");
+            }
+            if previous != expected {
+                return Err(Error::IncompatibleStore);
+            }
+            tx.delete(key).await
+        }
         None if !strict => Ok(()),
         _ => Err(Error::IncompatibleStore),
     }

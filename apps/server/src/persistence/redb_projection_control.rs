@@ -336,9 +336,8 @@ async fn query(session: &mut Session, input: ProjectionControlQuery) -> Result<C
                     point_payload(session, PROVIDER_THREADS, &id, None).await?;
                 if let (Some(attempt), Some(node)) = (run_attempt_id, node_id) {
                     let mut turns = Vec::new();
-                    for row in related(session, TURNS, "provider_thread_id", &id).await? {
-                        if nullable(&row.row, "run_attempt_id")?.as_deref()
-                            == Some(attempt.as_str())
+                    for row in related(session, TURNS, "run_attempt_id", &attempt).await? {
+                        if nullable(&row.row, "provider_thread_id")?.as_deref() == Some(id.as_str())
                             && nullable(&row.row, "node_id")?.as_deref() == Some(node.as_str())
                             && text(&row.row, "status")? == "running"
                         {

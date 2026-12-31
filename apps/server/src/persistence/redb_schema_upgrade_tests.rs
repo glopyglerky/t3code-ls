@@ -183,7 +183,7 @@ async fn populated_80_upgrade_is_exclusive_atomic_and_preserves_original_rows() 
             .unwrap()
             .migrations
             .len(),
-        92
+        94
     );
     let mut tx = store.db.begin_read_only().await.unwrap();
     let target = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
@@ -229,7 +229,7 @@ async fn populated_80_upgrade_is_exclusive_atomic_and_preserves_original_rows() 
     assert!(!store.bootstrap_application().await.unwrap().initialized);
     store.shutdown().await.unwrap();
     let reopened = fixture.connect().await;
-    assert_eq!(reopened.application_migrations().await.unwrap().len(), 92);
+    assert_eq!(reopened.application_migrations().await.unwrap().len(), 94);
     assert!(!reopened.bootstrap_application().await.unwrap().initialized);
     reopened.shutdown().await.unwrap();
 }
@@ -486,7 +486,7 @@ async fn imported_upgrade_retains_receipt_and_requires_exact_durable_lineage_on_
     tx.put(key, original).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(store.application_import().await.unwrap().unwrap(), receipt);
-    assert_eq!(store.application_migrations().await.unwrap().len(), 92);
+    assert_eq!(store.application_migrations().await.unwrap().len(), 94);
     store.shutdown().await.unwrap();
 }
 
@@ -789,8 +789,13 @@ async fn isolated_trial_upgrades_88_without_changing_the_stopped_source() {
             let upgraded =
                 decode_catalog(&candidate.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
             let expected = definition().unwrap();
-            let mut expected_catalog =
-                target_92(&target_89(&catalog, &definition_91().unwrap()), &expected);
+            let mut expected_catalog = target_94(
+                &target_92(
+                    &target_89(&catalog, &definition_91().unwrap()),
+                    &definition_92().unwrap(),
+                ),
+                &expected,
+            );
             expected_catalog.prepared_service_activation_v1 = activation.clone();
             assert_eq!(upgraded, expected_catalog);
             assert_eq!(
@@ -1114,11 +1119,17 @@ async fn index_only_88_upgrade_rebuilds_after_interruption_preserves_counts_and_
             .unwrap()
             .migrations
             .len(),
-        92
+        94
     );
     assert_eq!(generation_bytes(&store, &source).await, before);
     let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
-    assert_eq!(active, target_92(&target, &definition().unwrap()));
+    assert_eq!(
+        active,
+        target_94(
+            &target_92(&target, &definition_92().unwrap()),
+            &definition().unwrap()
+        )
+    );
     let mut tx = store.db.begin_read_only().await.unwrap();
     for (run, expected) in [("run", 2), ("", 1)] {
         let count = read_row(
@@ -1239,8 +1250,11 @@ async fn direct_88_import_and_80_88_89_chain_retain_the_original_receipt_and_exa
         let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
         assert_eq!(
             active,
-            target_92(
-                &target_89(&intermediate, &definition_91().unwrap()),
+            target_94(
+                &target_92(
+                    &target_89(&intermediate, &definition_91().unwrap()),
+                    &definition_92().unwrap()
+                ),
                 &definition().unwrap()
             )
         );
@@ -3781,7 +3795,7 @@ async fn connect_upgrade_preserves_legacy_auth_rows_and_import_receipt_across_re
             .unwrap()
             .migrations
             .len(),
-        92
+        94
     );
     assert_eq!(generation_bytes(&store, &source).await, original);
     assert_eq!(
@@ -3792,7 +3806,13 @@ async fn connect_upgrade_preserves_legacy_auth_rows_and_import_receipt_across_re
     let store = Store::open_read_only(fixture.path()).await.unwrap();
     let mut tx = store.db.begin_read_only().await.unwrap();
     let active = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
-    assert_eq!(active, target_92(&projected, &definition().unwrap()));
+    assert_eq!(
+        active,
+        target_94(
+            &target_92(&projected, &definition_92().unwrap()),
+            &definition().unwrap()
+        )
+    );
     assert!(table(&active, "auth_connect_devices").is_ok());
     for i in 0..(PAGE + 3) {
         let pk = [text_cell(&i.to_string())];
@@ -3931,7 +3951,7 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
     tx.commit().await.unwrap();
     let original = generation_bytes(&store, &source).await;
     let result = store.bootstrap_application().await.unwrap();
-    assert_eq!(result.migrations.len(), 92);
+    assert_eq!(result.migrations.len(), 94);
     assert_eq!(generation_bytes(&store, &source).await, original);
     assert_eq!(store.db.read(&receipt_key).await.unwrap().unwrap(), receipt);
     assert_eq!(
@@ -3971,7 +3991,7 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
             .unwrap()
             .migrations
             .len(),
-        92
+        94
     );
     assert_eq!(
         store.application_import().await.unwrap().unwrap().summary,
@@ -4006,7 +4026,7 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
     }
     store.shutdown().await.unwrap();
     // Exact prior names are required even when the physical schema is identical.
-    for variant in ["wrong-name", "future-93", "future-94"] {
+    for variant in ["wrong-name", "future-95"] {
         let f = TestFixture::start().await;
         let s = f.initialize().await;
         let a = f.path().with_extension("foreign.ndjson");
@@ -4022,12 +4042,14 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
                 id: "93".into(),
                 name: "ProviderTurnAttemptIndex".into(),
             });
-            if variant == "future-94" {
-                d.migrations.push(Migration {
-                    id: "94".into(),
-                    name: "TurnItemMessageOrdinalIndex".into(),
-                });
-            }
+            d.migrations.push(Migration {
+                id: "94".into(),
+                name: "TurnItemMessageOrdinalIndex".into(),
+            });
+            d.migrations.push(Migration {
+                id: "95".into(),
+                name: "ForeignFuture".into(),
+            });
         }
         write_empty_archive(&a, d);
         s.import_sqlite_application(&a, crate::sqlite_import::ImportLimits::default())
@@ -4038,6 +4060,258 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
         s.shutdown().await.unwrap();
         let s = Store::open_exclusive(f.path()).await.unwrap();
         assert!(s.bootstrap_application().await.is_err(), "{variant}");
+        assert_eq!(generation_bytes(&s, &c).await, before);
+        s.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn indexes_094_upgrade_fault_child() {
+    let Some(path) = std::env::var_os("T3_INDEX_094_FAULT_PATH") else {
+        return;
+    };
+    let store = Store::open_exclusive(std::path::Path::new(&path))
+        .await
+        .unwrap();
+    let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+    let prior = store.application_migrations().await.unwrap();
+    assert!(
+        prior == definition_92().unwrap().migrations
+            || prior == definition_93().unwrap().migrations
+    );
+    let target = target_94(&source, &definition().unwrap());
+    store
+        .upgrade_stage(&source, &target, Stage::Clear)
+        .await
+        .unwrap();
+    store
+        .upgrade_stage(&source, &target, Stage::Copy)
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .prepare_projection_reads_for_catalog(&target)
+            .await
+            .unwrap()
+            .prepared
+    );
+    std::process::exit(75);
+}
+
+#[tokio::test]
+async fn indexes_094_exact_92_and_93_receipts_survive_fault_replay_and_reject_foreign_history() {
+    for version in [92, 93] {
+        let fixture = TestFixture::start().await;
+        let store = fixture.initialize().await;
+        let archive = fixture.path().with_extension("prior.ndjson");
+        let previous = if version == 92 {
+            definition_92().unwrap()
+        } else {
+            definition_93().unwrap()
+        };
+        write_empty_archive(&archive, previous);
+        let archive_bytes = std::fs::read(&archive).unwrap();
+        let imported = store
+            .import_sqlite_application(&archive, crate::sqlite_import::ImportLimits::default())
+            .await
+            .unwrap();
+        let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let receipt_key = store_key("application/import/active");
+        let receipt = store.db.read(&receipt_key).await.unwrap().unwrap();
+        let row = |i: usize| {
+            let mut row: Map<String, Value> = table(&source, ITEMS)
+                .unwrap()
+                .columns
+                .iter()
+                .map(|c| (c.clone(), nullable_cell(None)))
+                .collect();
+            for (k, v) in [
+                ("turn_item_id", format!("item-{i}")),
+                ("thread_id", "thread".into()),
+                ("type", "assistant_message".into()),
+                ("status", "completed".into()),
+                ("updated_at", NOW.into()),
+                ("payload_json", json!({"messageId":"message"}).to_string()),
+            ] {
+                row.insert(k.into(), text_cell(&v));
+            }
+            row.insert("ordinal".into(), int_cell(-(i as i64)));
+            row
+        };
+        let turns = "orchestration_v2_projection_provider_turns";
+        let turn = |i: usize| {
+            let mut row: Map<String, Value> = table(&source, turns)
+                .unwrap()
+                .columns
+                .iter()
+                .map(|c| (c.clone(), nullable_cell(None)))
+                .collect();
+            for (k, v) in [
+                ("provider_turn_id", format!("turn-{i}")),
+                ("thread_id", "thread".into()),
+                ("provider_thread_id", "provider".into()),
+                ("node_id", "node".into()),
+                ("run_attempt_id", "wanted".into()),
+                ("status", "completed".into()),
+                (
+                    "payload_json",
+                    json!({"id":format!("turn-{i}"),"runAttemptId":"wanted"}).to_string(),
+                ),
+            ] {
+                row.insert(k.into(), text_cell(&v));
+            }
+            row.insert("ordinal".into(), int_cell(i as i64));
+            row
+        };
+        let mut tx = store.db.begin().await.unwrap();
+        for i in 0..PAGE + 3 {
+            write_row(&mut tx, &source, ITEMS, row(i)).await.unwrap();
+            write_row(&mut tx, &source, turns, turn(i)).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        store.shutdown().await.unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application_bootstrap::upgrade::tests::indexes_094_upgrade_fault_child",
+                "--nocapture",
+            ])
+            .env("T3_INDEX_094_FAULT_PATH", fixture.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(75),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let store = Store::open_exclusive(fixture.path()).await.unwrap();
+        assert_eq!(store.application_migrations().await.unwrap().len(), version);
+        assert_eq!(store.db.read(&receipt_key).await.unwrap().unwrap(), receipt);
+        let mut tx = store.db.begin().await.unwrap();
+        write_row(&mut tx, &source, ITEMS, row(PAGE + 3))
+            .await
+            .unwrap();
+        write_row(&mut tx, &source, turns, turn(PAGE + 3))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let original = generation_bytes(&store, &source).await;
+        assert_eq!(
+            store
+                .bootstrap_application()
+                .await
+                .unwrap()
+                .migrations
+                .len(),
+            94
+        );
+        assert_eq!(generation_bytes(&store, &source).await, original);
+        assert_eq!(std::fs::read(&archive).unwrap(), archive_bytes);
+        assert_eq!(store.db.read(&receipt_key).await.unwrap().unwrap(), receipt);
+        assert_eq!(
+            store.application_import().await.unwrap().unwrap().summary,
+            imported.summary
+        );
+        while !store
+            .prepare_application_projections()
+            .await
+            .unwrap()
+            .prepared
+        {}
+        let mut app = ApplicationTransactions::new(store.clone());
+        app.begin("read").await.unwrap();
+        let mut session = app.take("read").unwrap();
+        assert_eq!(
+            crate::application_projections::read_index::message_ordinals(
+                &mut session,
+                "thread",
+                None
+            )
+            .await
+            .unwrap()
+            .get("message"),
+            Some(&(-((PAGE + 3) as i64)))
+        );
+        assert_eq!(
+            crate::application_projections::read_index::count_equal(
+                &mut session,
+                turns,
+                "run_attempt_id",
+                &text_cell("wanted")
+            )
+            .await
+            .unwrap(),
+            (PAGE + 4) as u64
+        );
+        app.finish("read", session, Ok(())).await.unwrap();
+        app.rollback("read").await.unwrap();
+        drop(app);
+        let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let key = lineage_94_key(&active);
+        let link = store.db.read(&key).await.unwrap().unwrap();
+        for fault in ["missing", "cycle", "foreign-version"] {
+            let mut tx = store.db.begin().await.unwrap();
+            if fault == "missing" {
+                tx.delete(key.clone()).await.unwrap();
+            } else {
+                let mut value: Value = serde_json::from_slice(&link).unwrap();
+                if fault == "cycle" {
+                    value["source"]["generation"] = json!(active.generation);
+                } else {
+                    value["version"] = json!(2);
+                }
+                tx.put(key.clone(), encode(&value).unwrap()).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            assert!(
+                store.application_import().await.is_err(),
+                "{version}:{fault}"
+            );
+            let mut tx = store.db.begin().await.unwrap();
+            tx.put(key.clone(), link.clone()).await.unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(
+                store.application_import().await.unwrap().unwrap().summary,
+                imported.summary
+            );
+        }
+        store.shutdown().await.unwrap();
+        let store = Store::open_exclusive(fixture.path()).await.unwrap();
+        assert_eq!(
+            store
+                .bootstrap_application()
+                .await
+                .unwrap()
+                .migrations
+                .len(),
+            94
+        );
+        assert_eq!(
+            store.application_import().await.unwrap().unwrap().summary,
+            imported.summary
+        );
+        store.shutdown().await.unwrap();
+    }
+    for version in [92, 93] {
+        let f = TestFixture::start().await;
+        let s = f.initialize().await;
+        let a = f.path().with_extension("foreign.ndjson");
+        let mut d = if version == 92 {
+            definition_92().unwrap()
+        } else {
+            definition_93().unwrap()
+        };
+        d.migrations[version - 1].name = "foreign".into();
+        write_empty_archive(&a, d);
+        s.import_sqlite_application(&a, crate::sqlite_import::ImportLimits::default())
+            .await
+            .unwrap();
+        let c = decode_catalog(&s.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let before = generation_bytes(&s, &c).await;
+        s.shutdown().await.unwrap();
+        let s = Store::open_exclusive(f.path()).await.unwrap();
+        assert!(s.bootstrap_application().await.is_err());
         assert_eq!(generation_bytes(&s, &c).await, before);
         s.shutdown().await.unwrap();
     }

@@ -1,0 +1,117 @@
+{
+  "cases": [
+    {
+      "id": "a1",
+      "thread": "thread",
+      "kind": "user_message",
+      "raw": "{\"messageId\":\"a\"}",
+      "ordinal": 5
+    },
+    {
+      "id": "a2",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":\"a\",\"messageId\":\"different\"}",
+      "ordinal": -7
+    },
+    {
+      "id": "b1",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":\"b\"}",
+      "ordinal": 2
+    },
+    {
+      "id": "b2",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":\"b\"}",
+      "ordinal": 2
+    },
+    {
+      "id": "empty",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":\"\"}",
+      "ordinal": 0
+    },
+    {
+      "id": "unicode",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":\"é/雪\"}",
+      "ordinal": -1
+    },
+    {
+      "id": "escaped",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"message\\u0049d\":\"escaped\"}",
+      "ordinal": 9
+    },
+    {
+      "id": "invalid",
+      "thread": "thread",
+      "kind": "user_message",
+      "raw": "{bad",
+      "ordinal": -99
+    },
+    {
+      "id": "tool",
+      "thread": "thread",
+      "kind": "command",
+      "raw": "{\"messageId\":\"a\"}",
+      "ordinal": -100
+    },
+    {
+      "id": "foreign",
+      "thread": "other",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":\"a\"}",
+      "ordinal": -100
+    },
+    {
+      "id": "scalar",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "17",
+      "ordinal": -101
+    },
+    {
+      "id": "object",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":{\"x\":1}}",
+      "ordinal": -102
+    },
+    {
+      "id": "null",
+      "thread": "thread",
+      "kind": "assistant_message",
+      "raw": "{\"messageId\":null}",
+      "ordinal": -103
+    }
+  ],
+  "expected": [
+    [
+      "",
+      0
+    ],
+    [
+      "a",
+      -7
+    ],
+    [
+      "b",
+      2
+    ],
+    [
+      "escaped",
+      9
+    ],
+    [
+      "é/雪",
+      -1
+    ]
+  ]
+}

@@ -176,10 +176,10 @@ impl Store {
                         .await?
                         .ok_or(Error::IncompatibleStore)?,
                 )?;
-                return self.upgrade_application_91(source, definition).await;
+                return self.upgrade_application_indexes(source, definition).await;
             }
             if self.application_migrations().await? != definition.migrations {
-                return self.upgrade_application_91(catalog, definition).await;
+                return self.upgrade_application_indexes(catalog, definition).await;
             }
             return Ok(BootstrapResult {
                 initialized: false,
@@ -250,7 +250,7 @@ mod tests {
         store.shutdown().await.unwrap();
         let before = std::fs::read(fixture.path()).unwrap();
         let read_only = Store::open_read_only(fixture.path()).await.unwrap();
-        assert_eq!(read_only.application_migrations().await.unwrap().len(), 92);
+        assert_eq!(read_only.application_migrations().await.unwrap().len(), 94);
         assert!(read_only.bootstrap_application().await.is_err());
         read_only.shutdown().await.unwrap();
         assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
@@ -266,7 +266,7 @@ mod tests {
         let store = fixture.initialize().await;
         let first = store.bootstrap_application().await.unwrap();
         assert!(first.initialized);
-        assert_eq!(first.migrations.len(), 92);
+        assert_eq!(first.migrations.len(), 94);
         assert!(matches!(
             store
                 .bootstrap_application_with_event_layout(Some(
@@ -277,7 +277,7 @@ mod tests {
         ));
         assert!(store.prepare_application_search().await.unwrap().prepared);
         assert!(!store.bootstrap_application().await.unwrap().initialized);
-        assert_eq!(store.application_migrations().await.unwrap().len(), 92);
+        assert_eq!(store.application_migrations().await.unwrap().len(), 94);
         while !store
             .prepare_application_message_rowids()
             .await

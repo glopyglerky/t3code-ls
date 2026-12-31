@@ -42,8 +42,8 @@ old_bytes = subprocess.check_output(["git", "show", "8cf57aa069f3d689b4cc431f60f
 assert (persistence / "omdb-schema-91.json").read_bytes() == old_bytes
 old, current = json.loads(old_bytes), json.loads((persistence / "omdb-schema.json").read_text())
 assert old["schema"] == current["schema"]
-assert current["migrations"][:-1] == old["migrations"]
-assert current["migrations"][-1] == {"id": "92", "name": "QueuedTurnInputIndexJsonValid"}
+assert current["migrations"][:91] == old["migrations"]
+assert current["migrations"][91] == {"id": "92", "name": "QueuedTurnInputIndexJsonValid"}
 for name, expected in current["sources"].items():
     assert hashlib.sha256((root / name).read_bytes()).hexdigest() == expected, name
 print(json.dumps({"sqlite": sqlite3.sqlite_version, "cases": len(cases), "matches": sorted(actual), "migration_sha256": sha, "prior_schema_byte_exact": True, "physical_table_shape_unchanged": True, "source_hashes_verified": len(current["sources"]), "query_plan": plan}))
