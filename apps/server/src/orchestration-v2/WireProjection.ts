@@ -21,7 +21,7 @@ import {
   compactDynamicToolOutput,
   omitToolOutputImageData,
   toolOutputImages,
-  toolOutputIndicatesFailure,
+  commandIndicatesFailure,
 } from "@t3tools/shared/toolOutput";
 
 // A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
@@ -34,7 +34,9 @@ const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
 
 /** A subscription owns one bounded base. Replay and live events share it. */
 export function makeMessageTextAppendEncoder(allowSplices = false) {
-  let base: { readonly id: MessageId; readonly sequence: number; readonly text: string } | undefined;
+  let base:
+    | { readonly id: MessageId; readonly sequence: number; readonly text: string }
+    | undefined;
   return (item: OrchestrationV2ThreadStreamItem): OrchestrationV2ThreadStreamItem => {
     if (item.kind === "snapshot") base = undefined;
     if (item.kind !== "event" || item.event.type !== "message.updated") return item;
@@ -98,7 +100,8 @@ function describeTextSplice(previous: string, next: string) {
   while (
     suffix < sharedLength - start &&
     previous.charCodeAt(previous.length - suffix - 1) === next.charCodeAt(next.length - suffix - 1)
-  ) suffix++;
+  )
+    suffix++;
   if (isLowSurrogate(previous.charCodeAt(previous.length - suffix))) suffix--;
 
   const inserted = next.slice(start, next.length - suffix);
@@ -240,19 +243,14 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       return projected;
     }
     case "command_execution": {
-      const { output, ...projected } = item;
+      const { output, savedOutputPath: _savedOutputPath, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
-      const failed =
-        item.exitCode === undefined
-          ? item.outputIndicatesFailure === true ||
-            (output !== undefined &&
-              toolOutputIndicatesFailure(output.slice(0, MAX_DETAIL_STRING_BYTES)))
-          : item.exitCode !== 0;
+      const failed = commandIndicatesFailure(item);
       return {
         ...projected,
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output?.trim() || item.savedOutputPath !== undefined ? { outputOmitted: true } : {}),
       };
     }
     case "file_change": {
@@ -270,12 +268,12 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       };
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
-      const output = compactDynamicToolOutput(rawOutput);
+      const output = compactDynamicToolOutput(rawOutput, item.toolName);
       return {
         ...projected,
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
-        ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
+        ...(hasDynamicValue(rawOutput) && !item.outputExpired ? { outputOmitted: true } : {}),
       };
     }
     default:

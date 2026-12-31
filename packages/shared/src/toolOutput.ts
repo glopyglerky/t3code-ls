@@ -163,7 +163,8 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const resolved = resolveT3McpToolId(toolName);
+  const readsThread = resolved === "t3_thread_read";
   const budget: ResultReadBudget = {
     // Thread-read pages can exceed the generic envelope budget before JSON escaping.
     remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
@@ -179,7 +180,7 @@ export function compactDynamicToolOutput(
       if (id !== undefined) output[key] = id;
     }
     if (
-      THREAD_ACTION_TOOLS.has(resolveT3McpToolId(toolName) ?? "") &&
+      THREAD_ACTION_TOOLS.has(resolved ?? "") &&
       typeof data.link === "string" &&
       data.link.length <= 2048
     ) {
@@ -255,7 +256,14 @@ export function compactDynamicToolOutput(
     }
   }
   if (Object.keys(output).length === 0) return undefined;
-  const oversized = () => encoder.encode(JSON.stringify(output)).byteLength > MAX_METADATA_BYTES;
+  const oversized = () => {
+    // JSON escaping is already accounted for. Each UTF-16 code unit costs
+    // at most three UTF-8 bytes, including replacement of lone surrogates.
+    const json = JSON.stringify(output);
+    if (json.length * 3 <= MAX_METADATA_BYTES) return false;
+    if (json.length > MAX_METADATA_BYTES) return true;
+    return NON_ASCII.test(json) && encoder.encode(json).byteLength > MAX_METADATA_BYTES;
+  };
   if (!oversized()) {
     return output;
   }
