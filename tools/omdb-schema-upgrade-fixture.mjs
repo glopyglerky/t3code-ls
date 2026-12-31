@@ -330,7 +330,7 @@ export async function verifyNativeSchemaUpgrade(executable) {
 /** Upgrade native schema 88 through the shell indexes and both Connect migrations. */
 export async function verifyNativeSchema88Upgrade(executable) {
   NodeAssert.equal(schema88.migrations.at(-1).id, "88");
-  NodeAssert.equal(currentSchema.migrations.at(-1).id, "94");
+  NodeAssert.equal(currentSchema.migrations.at(-1).id, "96");
   NodeAssert.deepEqual(schema88.schema, schema89.schema);
   const fixture = await createFixture();
   try {
@@ -404,6 +404,9 @@ export async function verifyNativeSchema88Upgrade(executable) {
         ]) {
           const item = {
             ...jsonPayloads.turnItem,
+            ...(ordinal === 2
+              ? { type: "dynamic_tool", toolName: "view_image", viewedImagePath: "fixture.png", input: {} }
+              : {}),
             id: `upgrade:item:${ordinal}`,
             threadId: rootThread,
             runId: itemRun,
@@ -467,6 +470,34 @@ export async function verifyNativeSchema88Upgrade(executable) {
       }
       return result;
     });
+    // Use the retained SQLite migration as the oracle on a private copy.
+    // The schema-88 source and its import receipt must stay byte-identical.
+    const comparison = NodePath.join(fixture.root, "schema-96-comparison.sqlite");
+    await NodeFSP.copyFile(source, comparison, NodeFSP.constants.COPYFILE_EXCL);
+    const flags = await withSqlite(comparison, (sql) =>
+      Effect.gen(function* () {
+        yield* runMigrations({ toMigrationInclusive: 96 });
+        return yield* sql`
+          SELECT turn_item_id, inline_work_output FROM orchestration_v2_projection_turn_items
+          ORDER BY ordinal
+        `;
+      }),
+    );
+    NodeAssert.deepEqual(flags.map((item) => Number(item.inline_work_output)), [0, 1, 0]);
+    const inlineById = new Map(
+      flags.map((item) => [item.turn_item_id, String(item.inline_work_output)]),
+    );
+    const upgradedRows = (rows) => ({
+      ...rows,
+      orchestration_v2_projection_turn_items: rows.orchestration_v2_projection_turn_items.map(
+        (entry) => {
+          NodeAssert.ok(!Object.hasOwn(entry.row, "inline_work_output"));
+          const value = inlineById.get(entry.row.turn_item_id.value);
+          NodeAssert.ok(value !== undefined);
+          return { ...entry, row: { ...entry.row, inline_work_output: { type: "integer", value } } };
+        },
+      ),
+    });
     const sourceRows = await withNative(executable, fixture, readRows);
     const textKey = (id) => [{ type: "text", value: id }];
     await withNative(executable, fixture, (client) =>
@@ -514,7 +545,7 @@ export async function verifyNativeSchema88Upgrade(executable) {
         );
         NodeAssert.deepEqual(
           yield* readRows(client),
-          expectedRows,
+          upgradedRows(expectedRows),
           "schema upgrade preserves the selected projection rows",
         );
         const count = yield* client.get("orchestration_v2_projection_turn_item_counts", [
@@ -581,7 +612,7 @@ export async function verifyNativeSchema88Upgrade(executable) {
       version: 88,
       verify: verify(sourceRows, false),
     });
-    return "Schema-88 native homes upgrade to migration 94 through Omdb.make, preserve custom-title flags, search text, run counts and native-only edits across restart, rebuild worktree/family reads, retain source/import proof, retry interrupted activation and reject changed SQLite sources without writes";
+    return "Schema-88 native homes upgrade to migration 96 through Omdb.make, match SQLite inline flags, preserve custom-title flags, search text, run counts and native-only edits across restart, rebuild worktree/family reads, retain source/import proof, retry interrupted activation and reject changed SQLite sources without writes";
   } finally {
     await fixture.close();
   }

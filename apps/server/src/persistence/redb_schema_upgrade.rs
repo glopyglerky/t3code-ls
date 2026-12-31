@@ -126,7 +126,7 @@ pub(super) fn definition_92() -> Result<Definition> {
 fn definition_93() -> Result<Definition> {
     let previous: Definition = serde_json::from_str(include_str!("omdb-schema-93.json"))
         .map_err(|_| Error::IncompatibleStore)?;
-    let current = definition()?;
+    let current = definition_94()?;
     if previous.format != 1
         || previous.migrations.len() != 93
         || current.migrations.len() != 94
@@ -142,6 +142,50 @@ fn definition_93() -> Result<Definition> {
     validate_schema(&previous.schema)?;
     Ok(previous)
 }
+pub(super) fn definition_94() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-94.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let next = definition_95()?;
+    let mut shape = previous.schema.clone();
+    let items = shape
+        .tables
+        .iter_mut()
+        .find(|t| t.name == ITEMS)
+        .ok_or(Error::IncompatibleStore)?;
+    items.columns.push("inline_work_output".into());
+    if previous.format != 1
+        || previous.migrations.len() != 94
+        || next.migrations[..94] != previous.migrations
+        || shape != next.schema
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+fn definition_95() -> Result<Definition> {
+    let previous: Definition = serde_json::from_str(include_str!("omdb-schema-95.json"))
+        .map_err(|_| Error::IncompatibleStore)?;
+    let current = definition()?;
+    if previous.format != 1
+        || previous.migrations.len() != 95
+        || current.migrations.len() != 96
+        || current.migrations[..95] != previous.migrations
+        || current.schema != previous.schema
+        || previous.migrations[94].id != "95"
+        || previous.migrations[94].name != "TurnItemInlineWorkOutput"
+        || current.migrations[95].id != "96"
+        || current.migrations[95].name != "RepairStaleTitleRegeneration"
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    validate_schema(&previous.schema)?;
+    Ok(previous)
+}
+#[path = "redb_schema_batch.rs"]
+mod batch;
+pub(super) use batch::batch_lineage_key;
+
 fn lineage_94_key(target: &ApplicationCatalog) -> Vec<u8> {
     store_key(&format!(
         "application/generation/{}/metadata/native-index-upgrade-92-94",
@@ -291,12 +335,24 @@ pub(crate) async fn validate_import_lineage(
     imported_generation: &str,
     imported_table_count: u64,
 ) -> Result<()> {
+    if batch::validate_lineage(tx, catalog, imported_generation, imported_table_count).await? {
+        return Ok(());
+    }
+    validate_through_94(tx, catalog, imported_generation, imported_table_count).await
+}
+
+async fn validate_through_94(
+    tx: &mut Transaction,
+    catalog: &ApplicationCatalog,
+    imported_generation: &str,
+    imported_table_count: u64,
+) -> Result<()> {
     if let Some(bytes) = tx.get(&lineage_94_key(catalog)).await? {
         let lineage: ImportLineage =
             serde_json::from_slice(&bytes).map_err(|_| Error::IncompatibleStore)?;
         let previous = definition_92()?;
         let next = definition_93()?;
-        let current = definition()?;
+        let current = definition_94()?;
         let mut expected = target_94(&lineage.source, &current);
         allow_later_activation(&mut expected, catalog);
         if lineage.version != 1

@@ -20,6 +20,10 @@ use crate::application_rows::{
 use crate::backend::Transaction;
 use crate::{Error, Result, Store, request_digest, store_key};
 
+#[path = "redb_inline_work_output.rs"]
+mod inline_output;
+pub(crate) use inline_output::inline_work_output;
+
 pub(crate) const THREADS: &str = "orchestration_v2_projection_threads";
 const RUNS: &str = "orchestration_v2_projection_runs";
 const ATTEMPTS: &str = "orchestration_v2_projection_run_attempts";
@@ -88,8 +92,9 @@ async fn write_after_retention(
     catalog: &ApplicationCatalog,
     name: &str,
     before: Option<&Map<String, Value>>,
-    row: Map<String, Value>,
+    mut row: Map<String, Value>,
 ) -> Result<()> {
+    if name==ITEMS {row.insert("inline_work_output".into(),int_cell(i64::from(inline_work_output(&text(&row,"type")?,&text(&row,"payload_json")?))));}
     if name == MESSAGES {
         if let Some(rowid) =
             crate::application_message_rowids::replace(tx, catalog, before, Some(&row)).await?
@@ -630,6 +635,7 @@ const SPECS: &[TableSpec] = &[
             ("status", T),
             ("updated_at", T),
             ("payload_json", T),
+            ("inline_work_output", I),
         ],
         fields: &[
             ("turn_item_id", P("id")),
@@ -1495,6 +1501,7 @@ async fn upsert_projection(
             .unwrap_or_else(|| nullable_cell(None));
         row.insert("completion_delivery_state".into(), value);
     }
+    if name==ITEMS {row.insert("inline_work_output".into(),int_cell(i64::from(inline_work_output(&text(&row,"type")?,&payload_json))));}
     validate_stored_row(spec, &row)?;
     replace_indexes(
         &mut session.transaction,

@@ -355,27 +355,15 @@ fn compact(name: &str, row: &Map<String, Value>, order: RowOrder) -> Result<Meta
                         || lower.contains("preview_recording_stop")
                 ),
             );
-            let delegate = lower.find("\"toolname\":\"").is_some_and(|offset| {
-                let suffix = &lower[offset + "\"toolname\":\"".len()..];
-                // The upstream LIKE pattern leaves '_' unescaped, so it
-                // matches one Unicode character, not only an underscore.
-                suffix.match_indices("delegate").any(|(offset, prefix)| {
-                    let tail = &suffix[offset + prefix.len()..];
-                    tail.chars()
-                        .next()
-                        .is_some_and(|character| tail[character.len_utf8()..].starts_with("task\""))
-                })
-            });
-            retained.insert(
-                "nativeInlineWorkOutput".into(),
-                json!(
-                    text(row, "type")? == "dynamic_tool"
-                        && (lower.contains("htmlrender")
-                            || lower.contains("t3mcpapp")
-                            || lower.contains("\"viewedimagepath\"")
-                            || delegate)
-                ),
-            );
+            let inline = if row.contains_key("inline_work_output") {
+                integer(row, "inline_work_output")?
+            } else {
+                i64::from(inline_work_output(&text(row, "type")?, raw))
+            };
+            if ![0, 1].contains(&inline) {
+                return Err(Error::IncompatibleStore);
+            }
+            retained.insert("nativeInlineWorkOutput".into(), json!(inline == 1));
         }
         slim.insert(
             "payload_json".into(),
