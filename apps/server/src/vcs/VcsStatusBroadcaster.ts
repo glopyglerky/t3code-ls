@@ -848,7 +848,14 @@ export const make = Effect.gen(function* () {
     } else if ((yield* getCachedStatus(cwd))?.remote) {
       yield* refreshRemoteStatus(cwd, { refreshUpstream: false });
     } else {
+      // A first poll can still be reading the previous branch. Publish the checkout
+      // immediately, then queue its PR behind that read. With automatic fetch off
+      // there may be no later poll. Local-only subscribers never start a lookup.
+      const hasRemoteSubscribers = (yield* SynchronizedRef.get(pollersRef)).has(cwd);
       yield* refreshLocalStatusCore(cwd);
+      if (hasRemoteSubscribers) {
+        yield* refreshRemoteStatus(cwd, { refreshUpstream: false });
+      }
     }
   });
 

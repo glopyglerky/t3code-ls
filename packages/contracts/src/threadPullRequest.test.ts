@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { ThreadPullRequestLink } from "./threadPullRequest.ts";
+import { ThreadPullRequestLink, ThreadPullRequestWatch } from "./threadPullRequest.ts";
 
 const decodeLinks = Schema.decodeUnknownEffect(Schema.Array(ThreadPullRequestLink));
 
@@ -33,4 +33,27 @@ it.effect("decodes a watch saved before passed checks were recorded", () =>
 
     assert.deepStrictEqual(link?.watch?.passedChecks, []);
   }),
+);
+
+it.effect.each([undefined, [], ["test"]])(
+  "round-trips legacy and recorded required gates: %j",
+  (passedRequiredChecks) =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(ThreadPullRequestWatch);
+      const encode = Schema.encodeEffect(ThreadPullRequestWatch);
+      const watch = yield* decode({
+        startedAt: "2026-01-01T00:00:00.000Z",
+        headSha: "abc123",
+        failedChecks: [],
+        passed: true,
+        passedChecks: ["test"],
+        remarksThrough: "2026-01-01T00:00:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        ...(passedRequiredChecks !== undefined && { passedRequiredChecks }),
+      });
+      const restored = yield* decode(yield* encode(watch));
+      assert.deepStrictEqual(restored.passedRequiredChecks, passedRequiredChecks);
+    }),
 );

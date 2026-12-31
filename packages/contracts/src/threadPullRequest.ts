@@ -87,6 +87,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   passedChecks: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Passed required gate names; distinguishes an advisory check becoming required. Absent on old watches. */
+  passedRequiredChecks: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** Checks still pending when required ones passed early, owed one wake once all settle. */
   owedChecks: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** Approval holds keyed by workflow run URL, or check name when no run URL is known. */
@@ -102,8 +104,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** Consecutive comment-only wakes; limited to prevent bot loops. */
   wakes: NonNegativeInt,
   /**
-   * What is already on the pull request is recorded, not reported: conflicts on the first read, and
-   * checks on the first read that can be trusted to show them (one with a head and a full check read).
+   * Checks already on the pull request are recorded on the first trusted read (one with a head
+   * and a full check read). A conflict, or a failure of CI known to be running, is still reported.
    */
   awaitingBaseline: Schema.optional(Schema.Literals(["all", "checks"])),
   /**
