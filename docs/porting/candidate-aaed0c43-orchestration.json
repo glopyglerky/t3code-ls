@@ -1,0 +1,81 @@
+{
+  "schema": "t3code-ls-partial-upstream-integration/v1",
+  "base": "28bcaccd04ee68b59ac7522e20dcaf7d6a743cfd",
+  "translated_from": "aaed0c432bcd04ff67ed95ebccec4b7706c238ae",
+  "detected_main": "4d64be3f18a5f1497c3848f3ed7e0501983e40ab",
+  "detected_nightly": {
+    "tag": "v0.1.19-nightly.20261231.7071",
+    "commit": "d2e6487045597eac7601be7837503b8e280b368d"
+  },
+  "integrated_pin": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified_revision": null,
+  "scope": "Partial integration; does not advance upstream.lock.json or qualify a release.",
+  "paths": [
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "classification": "native translation",
+      "scope": "Queued remote tasks, start promotion and restarted follow-ups through existing native transaction owner",
+      "objects": {
+        "28bcaccd04ee68b59ac7522e20dcaf7d6a743cfd": "e4655ba45f07741d1c340a75877c9b8afb77af92",
+        "aaed0c432bcd04ff67ed95ebccec4b7706c238ae": "3b8dd8c57975ece15c2114390007b49c32065c31",
+        "d2e6487045597eac7601be7837503b8e280b368d": "ad7a546f6ccb5abd332bc790ad46f1279a54bc43"
+      }
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/RunMetrics.ts",
+      "classification": "direct integration",
+      "scope": "Clock-skew latency accounting",
+      "objects": {
+        "28bcaccd04ee68b59ac7522e20dcaf7d6a743cfd": "b8b403c9b98568b057e1012241e895358c689abb",
+        "aaed0c432bcd04ff67ed95ebccec4b7706c238ae": "acb69135238589fed76595aa963ea7af25b00933",
+        "d2e6487045597eac7601be7837503b8e280b368d": "0ed68639566e0f0dc954b059cf8e63f015d1ced9"
+      }
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "classification": "direct integration",
+      "scope": "Queued remote tasks, start promotion and restarted follow-ups through existing native transaction owner",
+      "objects": {
+        "28bcaccd04ee68b59ac7522e20dcaf7d6a743cfd": "4b956873709685e9d99c8956527e07e52c714cd2",
+        "aaed0c432bcd04ff67ed95ebccec4b7706c238ae": "92bafa3cda3cabb145aaeab968b37034790d21a5",
+        "d2e6487045597eac7601be7837503b8e280b368d": "92bafa3cda3cabb145aaeab968b37034790d21a5"
+      }
+    },
+    {
+      "path": "apps/server/src/peer/RemoteDelegation.ts",
+      "classification": "native translation",
+      "scope": "Queued remote tasks, start promotion and restarted follow-ups through existing native transaction owner",
+      "objects": {
+        "28bcaccd04ee68b59ac7522e20dcaf7d6a743cfd": "3b01c48b01db086471cf505243fc5f1b1638c31e",
+        "aaed0c432bcd04ff67ed95ebccec4b7706c238ae": "35a745246db2e3d095ab98c452412201e24e1a61",
+        "d2e6487045597eac7601be7837503b8e280b368d": "c5a1499ed3620898117b2a9e9a0df07655b7309b"
+      }
+    },
+    {
+      "path": "packages/contracts/src/orchestrationV2.ts",
+      "classification": "direct integration",
+      "scope": "Queued remote tasks, start promotion and restarted follow-ups through existing native transaction owner",
+      "objects": {
+        "28bcaccd04ee68b59ac7522e20dcaf7d6a743cfd": "8a3fa38edb46cc25f6d2a6bdeff37df25cf25623",
+        "aaed0c432bcd04ff67ed95ebccec4b7706c238ae": "e6c963c9db73e3a5086b6fee751372ff67d689eb",
+        "d2e6487045597eac7601be7837503b8e280b368d": "e6c963c9db73e3a5086b6fee751372ff67d689eb"
+      }
+    }
+  ],
+  "unresolved": [
+    "Remaining upstream remote question forwarding and orchestration changes require dependent integration.",
+    "Prepared SQL persistence batches require native OMDB translation; upstream SQLite ownership is not substituted.",
+    "Full source guards, full-fork qualification and the signed application/Labs performance matrix remain required."
+  ],
+  "post_source_delta": {
+    "paths": [
+      "apps/web/src/components/Sidebar.tsx",
+      "apps/web/src/state/threads.ts",
+      "packages/client-runtime/src/state/threadShell.test.ts",
+      "packages/client-runtime/src/state/threadShell.ts",
+      "packages/shared/src/projectFaviconColorScheme.test.ts",
+      "packages/shared/src/projectFaviconColorScheme.ts"
+    ],
+    "classification": "unresolved outside this partial batch; selected server/contracts input blobs unchanged"
+  }
+}
