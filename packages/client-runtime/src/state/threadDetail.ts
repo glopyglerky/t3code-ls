@@ -40,7 +40,10 @@ import {
   type PendingThreadRequests,
 } from "./threadRequests.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
-import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
+import {
+  getProjectionArrayReplacementIndex,
+  replaceProjectionArrayItem,
+} from "./orchestrationV2Projection.ts";
 
 const EMPTY_VISIBLE_TURN_ITEMS: OrchestrationV2ThreadProjection["visibleTurnItems"] = Object.freeze(
   [],
@@ -147,13 +150,45 @@ function toThreadStructureThread(thread: AppThread): ThreadStructureThread {
   return structure;
 }
 
-function toThreadStructure(projection: OrchestrationV2ThreadProjection): ThreadStructure {
+// `held` mirrors `previousSource`: rows held through streamed text differ only in stripped fields.
+function toStructureArray<T, S>(
+  source: ReadonlyArray<T>,
+  previousSource: ReadonlyArray<T> | undefined,
+  held: ReadonlyArray<S> | undefined,
+  convert: (item: T) => S,
+): ReadonlyArray<S> {
+  if (previousSource === undefined || held === undefined) return source.map(convert);
+  if (source === previousSource) return held;
+  const index = getProjectionArrayReplacementIndex(previousSource, source);
+  return index === undefined
+    ? source.map(convert)
+    : replaceProjectionArrayItem(held, index, convert(source[index]!));
+}
+
+function toThreadStructure(
+  projection: OrchestrationV2ThreadProjection,
+  previousProjection: OrchestrationV2ThreadProjection | null,
+  held: ThreadStructure | undefined,
+): ThreadStructure {
   const { updatedAt: _updatedAt, ...structure } = projection;
   return {
     ...structure,
-    thread: toThreadStructureThread(projection.thread),
-    turnItems: projection.turnItems.map(toThreadStructureTurnItem),
-    visibleTurnItems: projection.visibleTurnItems.map(toThreadStructureVisibleTurnItem),
+    thread:
+      held !== undefined && previousProjection?.thread === projection.thread
+        ? held.thread
+        : toThreadStructureThread(projection.thread),
+    turnItems: toStructureArray(
+      projection.turnItems,
+      previousProjection?.turnItems,
+      held?.turnItems,
+      toThreadStructureTurnItem,
+    ),
+    visibleTurnItems: toStructureArray(
+      projection.visibleTurnItems,
+      previousProjection?.visibleTurnItems,
+      held?.visibleTurnItems,
+      toThreadStructureVisibleTurnItem,
+    ),
   };
 }
 
@@ -315,7 +350,7 @@ export function createEnvironmentThreadDetailAtoms<E>(
       ) {
         previous = {
           environmentId: next.environmentId,
-          projection: toThreadStructure(next.projection),
+          projection: toThreadStructure(next.projection, previousProjection, previous?.projection),
         };
       }
       // Comparing the latest projection lets consecutive replacements bypass history scans.
@@ -397,7 +432,10 @@ export function createEnvironmentThreadDetailAtoms<E>(
       return item?.type === "assistant_message"
         ? { text: item.text, updatedAt: item.updatedAt, streaming: item.streaming, sequence }
         : null;
-    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-assistant-message-snapshot:${key}`));
+    }).pipe(
+      Atom.setIdleTTL(0),
+      Atom.withLabel(`environment-thread-assistant-message-snapshot:${key}`),
+    );
   });
 
   const assistantMessageTextAtomFamily = Atom.family((key: string) => {

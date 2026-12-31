@@ -49,7 +49,7 @@ function recordProjectionArrayReplacement(
   replacements.set(next, index);
 }
 
-function replaceProjectionArrayItem<T>(
+export function replaceProjectionArrayItem<T>(
   items: ReadonlyArray<T>,
   index: number,
   item: T,

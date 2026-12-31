@@ -181,6 +181,24 @@ it.each<{ readonly name: string; readonly mode?: "turn"; readonly steps: Readonl
     ],
   },
   {
+    name: "carriage-return paragraphs",
+    steps: [
+      { at: 0, text: "Intro\r\rBody", shows: "Intro\r\r" },
+      { idle: 800, shows: ["Intro\r\rBody"] },
+      { at: 1200, text: "Intro\r\rBody\r\rNext", shows: "Intro\r\rBody\r\r" },
+    ],
+  },
+  {
+    name: "CRLF split across snapshots",
+    steps: [
+      { at: 0, text: "Intro\r", shows: null },
+      { at: 400, text: "Intro\r\nBody", shows: null },
+      { at: 800, text: "Intro\r\nBody\r\n\r", shows: "Intro\r\nBody\r\n\r" },
+      { at: 1200, text: "Intro\r\nBody\r\n\r\nNext", shows: "Intro\r\nBody\r\n\r\n" },
+      { idle: 2000, shows: ["Intro\r\nBody\r\n\r\nNext"] },
+    ],
+  },
+  {
     name: "turn mode",
     mode: "turn",
     steps: [{ at: 0, text: "A\n\nB", shows: null }, { dueAt: null }],
@@ -218,4 +236,54 @@ it("scans each streamed line once while a long code fence is still open", () => 
   }
   text += "```\n";
   assert.equal(shown(filter.filter(snapshot("m", text, true), lineCount * 400)), text);
+});
+
+it.each([
+  ["- ```ts\n  x()\n\n", ""],
+  ["1. - ~~~\n     x()\n\n", ""],
+  ["- ```ts\n  x()\n  ```\nTail", "- ```ts\n  x()\n  ```\n"],
+  ["- ```ts\n  x()\nOutside\n\nTail", "- ```ts\n  x()\nOutside\n\n"],
+  ["\t```ts\n\tx()\n\t```\nTail", "\t```ts\n\tx()\n\t```\n"],
+  ["```npm test``` runs\n\nTail", "```npm test``` runs\n\n"],
+])("respects CommonMark fence boundaries in %j", (text, ready) => {
+  expect(splitBufferedAssistantText(text)).toEqual({ ready, rest: text.slice(ready.length) });
+});
+
+it.each([
+  "Intro\r\n\r\n- ```ts\r\n  x('😀')\r\n  ```\r\nTail",
+  "1. - ~~~\n     x()\n\n     ~~~\n\nTail",
+  "\t```ts\r\tx()\r\t```\r\rTail",
+])("keeps exact snapshots across every split, rewrite, idle and completion: %j", (text) => {
+  for (let split = 0; split <= text.length; split++) {
+    const filter = makeAssistantStreamingFilter("paragraph", 800);
+    const prefix = text.slice(0, split);
+    const first = shown(filter.filter(snapshot("m", prefix, true), 0));
+    const next = shown(filter.filter(snapshot("m", text, true), 400));
+    expect(next ?? first ?? "").toBe(splitBufferedAssistantText(text).ready);
+    const idle = filter.takeIdleFlushes(1200);
+    expect(idle.map(shown)).toEqual([text]);
+    const rewritten = "Rewritten\r\r😀";
+    filter.filter(snapshot("m", rewritten, true), 1600);
+    const final = snapshot("m", rewritten, false);
+    expect(filter.filter(final, 1700)).toBe(final);
+    expect(filter.takeIdleFlushes(10000)).toEqual([]);
+    const parts = splitBufferedAssistantText(prefix);
+    expect(parts.ready + parts.rest).toBe(prefix);
+  }
+});
+
+it("does not rescan identical snapshots and still idle-delivers their exact payload", () => {
+  const filter = makeAssistantStreamingFilter("paragraph", 800);
+  const text = "Intro\n\n```ts\n" + "x()\n".repeat(1000);
+  filter.filter(snapshot("m", text, true), 0);
+  const indexOf = vi.spyOn(String.prototype, "indexOf");
+  try {
+    for (let i = 1; i <= 100; i++) filter.filter(snapshot("m", text, true), i * 400);
+    expect(
+      indexOf.mock.calls.filter(([search]) => search === "\n" || search === "\r"),
+    ).toHaveLength(0);
+  } finally {
+    indexOf.mockRestore();
+  }
+  expect(filter.takeIdleFlushes(40800).map(shown)).toEqual([text]);
 });
