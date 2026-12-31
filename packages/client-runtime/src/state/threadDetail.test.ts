@@ -193,6 +193,67 @@ describe("quietThreadAtom", () => {
     expect(thread.read()?.projection.turnItems[0]).toMatchObject({ title: "Restored" });
   });
 
+  it("reuses hydrated history when only thread metadata changes", () => {
+    const initial = withItem(assistant);
+    using thread = setup(initial);
+    const before = thread.read()!.projection;
+    thread.push({ ...initial, thread: { ...initial.thread, title: "Renamed" } });
+    const after = thread.read()!.projection;
+    expect(after.thread.title).toBe("Renamed");
+    expect(after.turnItems).toBe(before.turnItems);
+    expect(after.visibleTurnItems).toBe(before.visibleTurnItems);
+  });
+
+  it("hydrates a hinted replacement after held streaming and falls back for rewritten snapshots", () => {
+    const older = { ...assistant, id: TurnItemId.make("older"), ordinal: 0 };
+    const initial = {
+      ...mergeOlderHistoryIntoProjection(withItem(assistant), [
+        withItem(older).visibleTurnItems[0]!,
+      ]),
+      turnItems: [older, assistant],
+    };
+    using thread = setup(initial);
+    const before = thread.read()!.projection;
+    const streamed = replaceItem(initial, { ...assistant, text: "Longer stream" });
+    thread.push(streamed);
+    expect(thread.read()!.projection).toBe(before);
+    const completed = replaceItem(streamed, {
+      ...assistant,
+      text: "Final",
+      status: "completed",
+      streaming: false,
+    });
+    thread.push(completed);
+    const after = thread.read()!.projection;
+    expect(after.thread).toBe(before.thread);
+    expect(after.turnItems[0]).toBe(before.turnItems[0]);
+    expect(after.visibleTurnItems[0]).toBe(before.visibleTurnItems[0]);
+    expect(after.turnItems[1]).toMatchObject({ status: "completed", streaming: false });
+    expect(after.turnItems[1]).not.toHaveProperty("text");
+    // A reconnect snapshot has no replacement hint, can reorder and change many rows.
+    const rewritten = {
+      ...completed,
+      turnItems: completed.turnItems.toReversed().map((item) => ({ ...item, title: "Replayed" })),
+      visibleTurnItems: completed.visibleTurnItems.toReversed().map((row) => ({
+        ...row,
+        item: { ...row.item, title: "Replayed" },
+      })),
+    };
+    thread.push(rewritten);
+    using fresh = setup(rewritten);
+    expect(thread.read()!.projection).toEqual(fresh.read()!.projection);
+    expect(thread.read()!.projection.turnItems.map((item) => item.id)).toEqual(
+      rewritten.turnItems.map((item) => item.id),
+    );
+    expect(thread.read()!.projection.visibleTurnItems.map((row) => row.item.title)).toEqual([
+      "Replayed",
+      "Replayed",
+    ]);
+    thread.push({ ...rewritten, turnItems: [], visibleTurnItems: [] });
+    expect(thread.read()!.projection.turnItems).toEqual([]);
+    expect(thread.read()!.projection.visibleTurnItems).toEqual([]);
+  });
+
   it("leaves out the fields that streaming moves", () => {
     const thread = setup(withItem(assistant));
     const projection = thread.read()?.projection;
@@ -223,24 +284,68 @@ it("keeps assistant text, timestamp and applied sequence together across stream,
   const registry = AtomRegistry.make();
   const release = registry.mount(snapshot);
   try {
-    expect(registry.get(snapshot)).toEqual({ text: "Hel", updatedAt: v2Now, sequence: 7, streaming: true });
-    registry.set(state, AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE,
-      sequence: 8, data: Option.some(withItem({ ...assistant, text: "Hello", updatedAt: later })),
-    }));
-    expect(registry.get(snapshot)).toEqual({ text: "Hello", updatedAt: later, sequence: 8, streaming: true });
+    expect(registry.get(snapshot)).toEqual({
+      text: "Hel",
+      updatedAt: v2Now,
+      sequence: 7,
+      streaming: true,
+    });
+    registry.set(
+      state,
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        sequence: 8,
+        data: Option.some(withItem({ ...assistant, text: "Hello", updatedAt: later })),
+      }),
+    );
+    expect(registry.get(snapshot)).toEqual({
+      text: "Hello",
+      updatedAt: later,
+      sequence: 8,
+      streaming: true,
+    });
     registry.set(state, AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE));
     expect(registry.get(snapshot)).toBeNull();
     // Reopened state supplies its own text and revision, including replacements rather than append-only updates.
-    registry.set(state, AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE,
-      sequence: 9, data: Option.some(withItem({ ...assistant, text: "Hi", updatedAt: later })),
-    }));
-    expect(registry.get(snapshot)).toEqual({ text: "Hi", updatedAt: later, sequence: 9, streaming: true });
-    registry.set(state, AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE,
-      sequence: 10, data: Option.some(withItem({ ...assistant, text: "Hi there", updatedAt: later,
-        streaming: false, status: "completed" })),
-    }));
-    expect(registry.get(snapshot)).toMatchObject({ text: "Hi there", sequence: 10, streaming: false });
-  } finally { release(); registry.dispose(); }
+    registry.set(
+      state,
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        sequence: 9,
+        data: Option.some(withItem({ ...assistant, text: "Hi", updatedAt: later })),
+      }),
+    );
+    expect(registry.get(snapshot)).toEqual({
+      text: "Hi",
+      updatedAt: later,
+      sequence: 9,
+      streaming: true,
+    });
+    registry.set(
+      state,
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        sequence: 10,
+        data: Option.some(
+          withItem({
+            ...assistant,
+            text: "Hi there",
+            updatedAt: later,
+            streaming: false,
+            status: "completed",
+          }),
+        ),
+      }),
+    );
+    expect(registry.get(snapshot)).toMatchObject({
+      text: "Hi there",
+      sequence: 10,
+      streaming: false,
+    });
+  } finally {
+    release();
+    registry.dispose();
+  }
 });
 
 describe("timelineVisibleTurnItemsAtom", () => {
