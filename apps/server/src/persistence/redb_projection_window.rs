@@ -555,6 +555,7 @@ pub(super) async fn query(
     input: ProjectionRecordsQuery,
     mut result: ProjectionRecordResult,
 ) -> Result<ProjectionRecordResult> {
+    let mut loaded_messages = BTreeSet::new();
     let window = input
         .window
         .as_ref()
@@ -955,6 +956,9 @@ pub(super) async fn query(
             )
             .await?
             .ok_or(Error::IncompatibleStore)?;
+            if field == ProjectionRecordField::Messages {
+                loaded_messages.insert(text(&source.row, "message_id")?);
+            }
             let body = text(&source.row, "payload_json")?;
             let groups = if field == ProjectionRecordField::TurnItems {
                 let run = null_string(&selected, "run_id")?;
@@ -988,6 +992,20 @@ pub(super) async fn query(
             }
         }
         result.rows.insert(field, bodies);
+    }
+    if result.rows[&ProjectionRecordField::Messages].len() > 1 {
+        result.message_ordinals = super::super::read_index::message_ordinals(
+            session,
+            &input.thread_id,
+            Some(&loaded_messages),
+        )
+        .await?
+        .into_iter()
+        .map(|(message_id, ordinal)| MessageOrdinal {
+            message_id,
+            ordinal,
+        })
+        .collect();
     }
     Ok(result)
 }

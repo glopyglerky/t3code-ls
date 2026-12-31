@@ -1,0 +1,32 @@
+{
+  "repository": "pingdotgg/t3code",
+  "main": "0d1731a44c1425b37e196fbb6e8b95de4f920853",
+  "nightly": {
+    "tag": "v0.1.19-nightly.20261231.7071",
+    "commit": "d2e6487045597eac7601be7837503b8e280b368d",
+    "release_id": 505207588
+  },
+  "source_base": "c1beb4bdfb83299df6c95dbd6d036e7fc61477d3",
+  "integrated": "c7a3f02e3851923ced8ebd000db79f641e11b038",
+  "qualified": null,
+  "paths": [
+    {
+      "path": "apps/server/src/persistence/Migrations/093_ProviderTurnAttemptIndex.ts",
+      "main_blob": "8e687ba31597f5fd26e0b093ae2af1b59529cd13",
+      "nightly_blob": "8e687ba31597f5fd26e0b093ae2af1b59529cd13",
+      "disposition": "direct-integration-and-native-translation"
+    },
+    {
+      "path": "apps/server/src/persistence/Migrations/094_TurnItemMessageOrdinalIndex.ts",
+      "main_blob": "99688323cddda0e9c99fc42b2947b0d948844263",
+      "nightly_blob": "99688323cddda0e9c99fc42b2947b0d948844263",
+      "disposition": "direct-integration-and-native-translation"
+    }
+  ],
+  "scope": "Native provider-turn attempt filters/control reads and ordered first message ordinal lookup; exact92/93 predecessor upgrade and fixed receipt lineage. No baseline or product acceptance promotion.",
+  "limits": [
+    "Application message identities are strings; fixture does not establish exhaustive SQLite JSON dialect parity.",
+    "Full window selection still enumerates broader compact cohorts; only its message ordinal component is point indexed.",
+    "M4 component diagnostics do not replace Linux acceptance or product performance budgets."
+  ]
+}

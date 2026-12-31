@@ -202,6 +202,26 @@ async fn selected_projection_records_preserve_filters_order_and_atomic_visibilit
             .collect::<Vec<_>>(),
         [("early", 3), ("late", 9)]
     );
+    let windowed = app
+        .projection_records(
+            "write",
+            ProjectionRecordsQuery {
+                thread_id: "thread".into(),
+                fields: vec![F::Messages],
+                filter: None,
+                window: Some(super::records::window::ProjectionRecordWindow {
+                    row_limit: 1,
+                    user_turn_limit: None,
+                    defer_work: None,
+                    anchor_item_id: None,
+                    required_run_id: None,
+                    fork_created_at: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(windowed.message_ordinals, both.message_ordinals);
     app.rollback("write").await.unwrap();
     app.begin("read").await.unwrap();
     let gone = app
@@ -2284,5 +2304,531 @@ async fn queued_input_092_counts_are_json_guarded_atomic_and_rebuilt_from_v1() {
             .any(|row| row["payload_json"] == "{bad")
     );
     app.rollback("read").await.unwrap();
+    store.shutdown().await.unwrap();
+}
+
+fn index_094_row(name: &str, id: &str, thread: &str, raw: &str) -> Map<String, Value> {
+    let mut row = spec(name)
+        .columns
+        .iter()
+        .map(|(name, kind)| {
+            (
+                (*name).into(),
+                match kind {
+                    T => text_cell("fixture"),
+                    I => int_cell(1),
+                    NT | NI => nullable_cell(None),
+                },
+            )
+        })
+        .collect::<Map<String, Value>>();
+    for (key, value) in [
+        (spec(name).primary[0], id),
+        ("thread_id", thread),
+        ("payload_json", raw),
+    ] {
+        row.insert(key.into(), text_cell(value));
+    }
+    if name == ITEMS {
+        row.insert("type".into(), text_cell("assistant_message"));
+    }
+    if name == TURNS {
+        for (key, value) in [
+            ("run_attempt_id", "wanted"),
+            ("provider_thread_id", "provider"),
+            ("node_id", "node"),
+            ("status", "running"),
+        ] {
+            row.insert(key.into(), text_cell(value));
+        }
+    }
+    row
+}
+
+#[tokio::test]
+async fn indexes_093_094_bound_actual_reads_and_follow_moves_delete_rollback_and_restart() {
+    use super::records::{
+        ProjectionRecordField as F, ProjectionRecordFilter, ProjectionRecordsQuery,
+    };
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for id in ["a", "b"] {
+        apply(&mut app,"seed",event("message.updated","thread",json!({"id":id,"threadId":"thread","runId":null,"nodeId":null,"role":"assistant","streaming":false,"createdAt":NOW,"updatedAt":NOW,"text":id}))).await.unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    // More compact history than the remaining real transaction observation budget.
+    for batch in 0..20 {
+        app.begin("seed").await.unwrap();
+        let mut session = app.take("seed").unwrap();
+        for i in batch * 8..batch * 8 + 8 {
+            let raw = json!({"messageId":if i%2==0 {"a"}else{"b"},"requestId":"x".repeat(4096)})
+                .to_string();
+            let mut row = index_094_row(ITEMS, &format!("item-{i}"), "thread", &raw);
+            row.insert("ordinal".into(), int_cell(i + 1));
+            write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+                .await
+                .unwrap();
+            let raw = json!({"id":format!("turn-{i}"),"tokenUsage":{"updatedAt":"x".repeat(4096)}})
+                .to_string();
+            let mut row = index_094_row(TURNS, &format!("turn-{i}"), "thread", &raw);
+            row.insert("ordinal".into(), int_cell(i));
+            if i != 0 {
+                row.insert("run_attempt_id".into(), text_cell("unrelated"));
+            }
+            write_row(&mut session.transaction, &session.catalog, TURNS, row)
+                .await
+                .unwrap();
+        }
+        app.finish("seed", session, Ok(())).await.unwrap();
+        app.commit("seed").await.unwrap();
+    }
+    app.begin("seed").await.unwrap();
+    let mut session = app.take("seed").unwrap();
+    for (id, raw, kind, ordinal, owner) in [
+        (
+            "duplicate",
+            r#"{"messageId":"a","messageId":"ignored"}"#,
+            "user_message",
+            -5,
+            "thread",
+        ),
+        ("malformed", "{bad", "user_message", -99, "thread"),
+        (
+            "non-message",
+            r#"{"messageId":"a"}"#,
+            "command",
+            -99,
+            "thread",
+        ),
+        (
+            "foreign",
+            r#"{"messageId":"a"}"#,
+            "user_message",
+            -100,
+            "other",
+        ),
+    ] {
+        let mut row = index_094_row(ITEMS, id, owner, raw);
+        row.insert("type".into(), text_cell(kind));
+        row.insert("ordinal".into(), int_cell(ordinal));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+    }
+    let mut foreign = index_094_row(TURNS, "foreign-turn", "other", r#"{"id":"foreign"}"#);
+    foreign.insert("provider_thread_id".into(), text_cell("other-provider"));
+    write_row(&mut session.transaction, &session.catalog, TURNS, foreign)
+        .await
+        .unwrap();
+    app.finish("seed", session, Ok(())).await.unwrap();
+    app.commit("seed").await.unwrap();
+    let filler = store_key("test/index-094/read-budget");
+    let mut tx = store.db.begin().await.unwrap();
+    tx.put(filler.clone(), vec![7; crate::MAX_BATCH_BYTES - 256 * 1024])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let query = || ProjectionRecordsQuery {
+        thread_id: "thread".into(),
+        fields: vec![F::ProviderTurns, F::Messages],
+        window: None,
+        filter: Some(ProjectionRecordFilter {
+            provider_turn_attempt_ids: Some(vec!["wanted".into(), "wanted".into()]),
+            ..Default::default()
+        }),
+    };
+    // Baseline cohort enumeration actually exceeds the same remaining budget.
+    for table in [TURNS, ITEMS] {
+        app.begin("scan-control").await.unwrap();
+        let mut session = app.take("scan-control").unwrap();
+        session.transaction.get(&filler).await.unwrap();
+        let error = read_index::window::equal_metadata(
+            &mut session,
+            table,
+            "thread_id",
+            &text_cell("thread"),
+        )
+        .await
+        .err()
+        .expect("cohort enumeration must exceed 256 KiB");
+        assert!(matches!(error, Error::ResourceLimit(_)));
+        app.finish("scan-control", session, Err::<(), _>(error))
+            .await
+            .unwrap_err();
+    }
+    app.begin("read").await.unwrap();
+    let mut session = app.take("read").unwrap();
+    session.transaction.get(&filler).await.unwrap();
+    app.finish("read", session, Ok(())).await.unwrap();
+    let actual = app.projection_records("read", query()).await.unwrap();
+    assert_eq!(actual.rows[&F::ProviderTurns].len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&actual.rows[&F::ProviderTurns][0]).unwrap()["id"],
+        "turn-0"
+    );
+    assert_eq!(
+        actual
+            .message_ordinals
+            .iter()
+            .map(|v| (v.message_id.as_str(), v.ordinal))
+            .collect::<Vec<_>>(),
+        [("a", -5), ("b", 2)]
+    );
+    app.rollback("read").await.unwrap();
+    app.begin("control").await.unwrap();
+    let mut session = app.take("control").unwrap();
+    session.transaction.get(&filler).await.unwrap();
+    app.finish("control", session, Ok(())).await.unwrap();
+    let control = app
+        .projections_control(
+            "control",
+            super::control::ProjectionControlQuery::RunningTurnDetails {
+                provider_thread_id: Some("provider".into()),
+                run_attempt_id: Some("wanted".into()),
+                node_id: Some("node".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(control["providerTurns"].as_array().unwrap().len(), 1);
+    app.rollback("control").await.unwrap();
+    // Atomic min replacement, identity/thread moves and deletion expose the next ordinal.
+    app.begin("move").await.unwrap();
+    app.savepoint("move", "before").await.unwrap();
+    let mut session = app.take("move").unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("duplicate")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("thread_id".into(), text_cell("other"));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+        .await
+        .unwrap();
+    delete_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-1")],
+    )
+    .await
+    .unwrap();
+    let mut turn = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        TURNS,
+        &[text_cell("turn-0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    turn.insert("run_attempt_id".into(), text_cell("moved"));
+    write_row(&mut session.transaction, &session.catalog, TURNS, turn)
+        .await
+        .unwrap();
+    app.finish("move", session, Ok(())).await.unwrap();
+    let moved = app.projection_records("move", query()).await.unwrap();
+    assert!(moved.rows[&F::ProviderTurns].is_empty());
+    assert_eq!(
+        moved
+            .message_ordinals
+            .iter()
+            .map(|v| v.ordinal)
+            .collect::<Vec<_>>(),
+        [1, 4]
+    );
+    app.rollback_to("move", "before").await.unwrap();
+    app.release("move", "before").await.unwrap();
+    assert_eq!(
+        app.projection_records("move", query())
+            .await
+            .unwrap()
+            .message_ordinals,
+        actual.message_ordinals
+    );
+    app.commit("move").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("reopen").await.unwrap();
+    assert_eq!(
+        app.projection_records("reopen", query())
+            .await
+            .unwrap()
+            .message_ordinals,
+        actual.message_ordinals
+    );
+    app.rollback("reopen").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    println!(
+        "093/094 actual native filtered reads pass under remaining 256KiB observation budget; both cohort scan controls fail; first ordinals skip 160 duplicate items and unrelated provider turns"
+    );
+}
+
+#[tokio::test]
+async fn indexes_094_v2_replay_is_bounded_resumable_strict_and_follows_writes() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    for i in 0..40 {
+        app.begin("seed").await.unwrap();
+        let mut session = app.take("seed").unwrap();
+        let mut row = index_094_row(
+            ITEMS,
+            &format!("item-{i}"),
+            "thread",
+            r#"{"messageId":"a"}"#,
+        );
+        row.insert("ordinal".into(), int_cell(i));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+        let mut row = index_094_row(TURNS, &format!("turn-{i}"), "thread", r#"{"id":"fixture"}"#);
+        row.insert("ordinal".into(), int_cell(i));
+        write_row(&mut session.transaction, &session.catalog, TURNS, row)
+            .await
+            .unwrap();
+        app.finish("seed", session, Ok(())).await.unwrap();
+        app.commit("seed").await.unwrap();
+    }
+    let mut tx = store.db.begin().await.unwrap();
+    let catalog = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
+    let prep = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/preparation",
+        catalog.generation
+    ));
+    let mut state: Value = decode(&tx.get(&prep).await.unwrap().unwrap()).unwrap();
+    state["version"] = json!(2);
+    tx.put(prep.clone(), encode(&state).unwrap()).await.unwrap();
+    for suffix in [
+        format!("rows/{TURNS}/run_attempt_id/"),
+        format!("counts/{TURNS}/run_attempt_id/"),
+        "message-ordinal/".into(),
+    ] {
+        let prefix = store_key(&format!(
+            "application/generation/{}/projection-reads/v1/{suffix}",
+            catalog.generation
+        ));
+        for (key, _) in tx.scan(&prefix, &prefix_end(&prefix), 512).await.unwrap() {
+            tx.delete(key).await.unwrap();
+        }
+    }
+    let prefix = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/window-meta/{ITEMS}/",
+        catalog.generation
+    ));
+    for (key, bytes) in tx.scan(&prefix, &prefix_end(&prefix), 128).await.unwrap() {
+        let mut value: Value = decode(&bytes).unwrap();
+        value["row"]
+            .as_object_mut()
+            .unwrap()
+            .remove("_native_message_id");
+        tx.put(key, encode(&value).unwrap()).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    app.begin("not-ready").await.unwrap();
+    let mut session = app.take("not-ready").unwrap();
+    let result = read_index::message_ordinals(&mut session, "thread", None).await;
+    assert!(result.is_err());
+    app.finish("not-ready", session, result).await.unwrap_err();
+    // Exercise real v2 metadata compatibility before the first replay page.
+    app.begin("legacy").await.unwrap();
+    let mut session = app.take("legacy").unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("ordinal".into(), int_cell(-1));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+        .await
+        .unwrap();
+    app.finish("legacy", session, Ok(())).await.unwrap();
+    app.commit("legacy").await.unwrap();
+    let first = store.prepare_application_projection_reads().await.unwrap();
+    assert!(!first.prepared && first.indexed_rows <= 32);
+    // The readiness version is now3 but old unvisited metadata still exists.
+    app.begin("partial").await.unwrap();
+    let mut session = app.take("partial").unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-39")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("ordinal".into(), int_cell(-2));
+    row.insert("payload_json".into(), text_cell(r#"{"messageId":"b"}"#));
+    write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+        .await
+        .unwrap();
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        TURNS,
+        &[text_cell("turn-39")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("run_attempt_id".into(), text_cell("moved"));
+    write_row(&mut session.transaction, &session.catalog, TURNS, row)
+        .await
+        .unwrap();
+    app.finish("partial", session, Ok(())).await.unwrap();
+    app.commit("partial").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let mut before = first.indexed_rows;
+    let mut pages = 0;
+    loop {
+        let result = store.prepare_application_projection_reads().await.unwrap();
+        assert!(result.indexed_rows - before <= 32);
+        before = result.indexed_rows;
+        pages += 1;
+        assert!(pages < 256);
+        if result.prepared {
+            break;
+        }
+    }
+    prepare_reads(&store).await;
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("read").await.unwrap();
+    let mut session = app.take("read").unwrap();
+    assert_eq!(
+        read_index::message_ordinals(&mut session, "thread", None)
+            .await
+            .unwrap(),
+        std::collections::BTreeMap::from([("a".into(), -1), ("b".into(), -2)])
+    );
+    assert_eq!(
+        read_index::count_equal(&mut session, TURNS, "run_attempt_id", &text_cell("wanted"))
+            .await
+            .unwrap(),
+        39
+    );
+    assert_eq!(
+        read_index::count_equal(&mut session, TURNS, "run_attempt_id", &text_cell("moved"))
+            .await
+            .unwrap(),
+        1
+    );
+    app.finish("read", session, Ok(())).await.unwrap();
+    app.rollback("read").await.unwrap();
+    // A missing v3 ordered witness fails mutation closed, then rollback restores it.
+    app.begin("damage").await.unwrap();
+    let mut session = app.take("damage").unwrap();
+    let prefix = store_key(&format!(
+        "application/generation/{}/projection-reads/v1/message-ordinal/",
+        catalog.generation
+    ));
+    for (key, _) in session
+        .transaction
+        .scan(&prefix, &prefix_end(&prefix), 128)
+        .await
+        .unwrap()
+    {
+        session.transaction.delete(key).await.unwrap();
+    }
+    let mut row = read_row(
+        &mut session.transaction,
+        &session.catalog,
+        ITEMS,
+        &[text_cell("item-0")],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .row;
+    row.insert("ordinal".into(), int_cell(-3));
+    assert!(matches!(
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row).await,
+        Err(Error::IncompatibleStore)
+    ));
+    app.finish("damage", session, Err::<(), _>(Error::IncompatibleStore))
+        .await
+        .unwrap_err();
+    drop(app);
+    store.shutdown().await.unwrap();
+    println!(
+        "v2->v3 indexed replay: bounded <=32 rows/page, interleaved writes, interruption/reopen, idempotent counters and strict missing-witness refusal"
+    );
+}
+
+#[tokio::test]
+async fn indexes_094_native_matches_sqlite_shared_vectors_and_point_selection() {
+    let vectors: Value =
+        serde_json::from_str(include_str!("fixtures/indexes-093-094.json")).unwrap();
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("write").await.unwrap();
+    let mut session = app.take("write").unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let mut row = index_094_row(
+            ITEMS,
+            case["id"].as_str().unwrap(),
+            case["thread"].as_str().unwrap(),
+            case["raw"].as_str().unwrap(),
+        );
+        row.insert(
+            "ordinal".into(),
+            int_cell(case["ordinal"].as_i64().unwrap()),
+        );
+        row.insert("type".into(), text_cell(case["kind"].as_str().unwrap()));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+    }
+    let found = read_index::message_ordinals(&mut session, "thread", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        json!(found.into_iter().collect::<Vec<_>>()),
+        vectors["expected"]
+    );
+    let ids = std::collections::BTreeSet::from(["a".into(), "missing".into()]);
+    assert_eq!(
+        read_index::message_ordinals(&mut session, "thread", Some(&ids))
+            .await
+            .unwrap(),
+        std::collections::BTreeMap::from([("a".into(), -7)])
+    );
+    app.finish("write", session, Ok(())).await.unwrap();
+    app.rollback("write").await.unwrap();
+    drop(app);
     store.shutdown().await.unwrap();
 }
