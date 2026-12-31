@@ -6,9 +6,10 @@ import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   ProjectId,
+  SourceControlProviderKind,
   ThreadId,
   PullRequestOperationError,
-  type PullRequestDetail,
+  PullRequestDetail,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 
@@ -32,12 +33,6 @@ vi.mock("../sourceControl/threadPullRequests.ts", () => ({
     `${link.host}/${link.repository}/${link.number}`,
   visibleThreadPullRequests: (links: unknown[]) => links,
 }));
-vi.mock("@t3tools/source-control-core/server/PullRequestProvider", async () => {
-  const Schema = await import("effect/Schema");
-  return {
-    PullRequestProviderError: Schema.Struct({ _tag: Schema.Literal("PullRequestProviderError") }),
-  };
-});
 
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -79,18 +74,63 @@ describe("PullRequestWatchReactor owner policy", () => {
           Effect.succeed({ status: String(revision), remarks: String(revision) }),
         invalidate: () => Effect.void,
         detail: () =>
-          Effect.succeed({
-            state,
-            headSha: "aaaaaaaaaa",
-            baseBranch: "main",
-            mergeability: "mergeable",
-            capabilities: { checksAlwaysReport: true },
-            viewer: "agent",
-            author: null,
-            checks: [
-              { name: required ? "build" : "test", status, required, url: null, description: null },
-            ],
-          } as PullRequestDetail),
+          Effect.succeed(
+            PullRequestDetail.make({
+              provider: SourceControlProviderKind.make("github"),
+              capabilities: {
+                diff: true,
+                comment: true,
+                actions: [],
+                mergeMethods: [],
+                search: false,
+                checksAlwaysReport: true,
+                review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+                reviewers: { request: false, listCandidates: false },
+              },
+              viewerPermissions: {
+                actions: [],
+                comment: true,
+                resolve: true,
+                verdicts: [],
+                requestReviewers: false,
+              },
+              projectId: ProjectId.make("project"),
+              projectTitle: "Watch fixture",
+              workspaceRoot: "/workspace/watch-fixture",
+              repository: "o/r",
+              number: 1,
+              title: "Watched pull request",
+              body: "",
+              url: "https://github.com/o/r/pull/1",
+              state,
+              isDraft: false,
+              headBranch: "feature",
+              headSha: "aaaaaaaaaa",
+              baseBranch: "main",
+              mergeability: "mergeable",
+              additions: 1,
+              deletions: 0,
+              changedFiles: 1,
+              createdAt: startedAt,
+              updatedAt: startedAt,
+              mergedAt: state === "merged" ? startedAt : null,
+              closedAt: state === "closed" ? startedAt : null,
+              reviewers: [],
+              labels: [],
+              mergeCapabilities: { merge: true, squash: true, rebase: true },
+              viewer: "agent",
+              author: null,
+              checks: [
+                {
+                  name: required ? "build" : "test",
+                  status,
+                  required,
+                  url: null,
+                  description: null,
+                },
+              ],
+            }),
+          ),
         activity: () =>
           activityFails
             ? Effect.fail(
@@ -152,15 +192,14 @@ describe("PullRequestWatchReactor owner policy", () => {
                   return { sequence: commands.length, storedEvents: [] };
                 }),
             }),
-            Layer.mock(SecureRandom.SecureRandom)({
-              uuidV4: (() => Effect.succeed(crypto.randomUUID())) as SecureRandom.UuidGenerator,
-            }),
-          ),
-        ),
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown(
-              quiet === undefined ? {} : { T3CODE_PR_WATCH_ACTIONABLE_ONLY: quiet },
+            Layer.succeed(
+              SecureRandom.SecureRandom,
+              SecureRandom.make((size) => crypto.getRandomValues(new Uint8Array(size))),
+            ),
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown(
+                quiet === undefined ? {} : { T3CODE_PR_WATCH_ACTIONABLE_ONLY: quiet },
+              ),
             ),
           ),
         ),
