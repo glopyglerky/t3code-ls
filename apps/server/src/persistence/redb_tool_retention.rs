@@ -10,6 +10,8 @@ const PAGE: usize = 10;
 // deliberately below the hard transaction budget for indexes and pins.
 const PAGE_BYTES: usize = 1024 * 1024;
 const MIN_BYTES: usize = 4096;
+#[path = "redb_tool_retention_text.rs"]
+mod text_retention;
 const TABLES: &[&str] = &[
     THREADS,
     RUNS,
@@ -139,16 +141,14 @@ async fn wake_one(tx: &mut Transaction, c: &ApplicationCatalog) -> Result<bool> 
 
 fn trim(row: &Row) -> Option<String> {
     let raw = row["payload_json"]["value"].as_str()?;
-    let p: Value = serde_json::from_str(raw).ok()?;
+    let mut p: Value = serde_json::from_str(raw).ok()?;
     if p["id"] != row["turn_item_id"]["value"]
         || p["threadId"] != row["thread_id"]["value"]
         || p["type"] != row["type"]["value"]
         || p["status"] != "completed"
         || p["updatedAt"] != row["updated_at"]["value"]
-        || p["outputExpired"] == true
         || p["outputOmitted"] == true
         || p["outputIndicatesFailure"] == true
-        || p["output"].as_str()?.len() < MIN_BYTES
     {
         return None;
     }
@@ -170,9 +170,39 @@ fn trim(row: &Row) -> Option<String> {
     if !fields.iter().all(|field| seen.insert(&field.name)) {
         return None;
     }
-    set_field(&mut fields, "output", r#""[Tool output expired]""#.into());
-    set_field(&mut fields, "outputExpired", "true".into());
-    Some(render_fields(&fields))
+    // Port the upstream expired-input cap and command verdict tail only after
+    // the existing dependency/eligibility checks. Keep unrelated JSON lexemes.
+    let changed_input = match p.get_mut("input") {
+        Some(input) => text_retention::cap_input(input, 0),
+        None => false,
+    };
+    let output = p["output"].as_str()?;
+    let replacement = if p["outputExpired"] == true {
+        None
+    } else if p["type"] == "command_execution" {
+        text_retention::command_tail(output)
+    } else if output.len() >= MIN_BYTES {
+        Some("[Tool output expired]".into())
+    } else {
+        None
+    };
+    if !changed_input && replacement.is_none() {
+        return None;
+    }
+    if changed_input {
+        set_field(
+            &mut fields,
+            "input",
+            serde_json::to_string(&p["input"]).ok()?,
+        );
+    }
+    if let Some(output) = replacement {
+        set_field(&mut fields, "output", serde_json::to_string(&output).ok()?);
+        set_field(&mut fields, "outputExpired", "true".into());
+    }
+    let body = render_fields(&fields);
+    // A truncation marker can outweigh a very small removed suffix.
+    (body.len() < raw.len()).then_some(body)
 }
 
 fn pins(name: &str, row: &Row) -> Result<Vec<String>> {
@@ -551,6 +581,27 @@ async fn page_with_limit(session: &mut Session, now: i64, limit: usize) -> Resul
         .unwrap_or_default();
     if cursor.table > TABLES.len() {
         return Err(Error::IncompatibleStore);
+    }
+    let policy_key = location(c, "text-policy");
+    match tx
+        .get(&policy_key)
+        .await?
+        .as_deref()
+        .map(decode::<u32>)
+        .transpose()?
+    {
+        None => {
+            // v1 consumed input-heavy rows without trimming them. Rebuild just
+            // the item indexes once, using the same byte-bounded cursor. Pins
+            // remain live and writes continue maintaining all existing indexes.
+            if cursor.table == TABLES.len() {
+                cursor.table -= 1;
+                cursor.after = None;
+            }
+            tx.put(policy_key, encode(&2_u32)?).await?;
+        }
+        Some(2) => {}
+        Some(_) => return Err(Error::IncompatibleStore),
     }
     if let Some(&name) = TABLES.get(cursor.table) {
         let prefix = row_prefix(&c.generation, name)?;

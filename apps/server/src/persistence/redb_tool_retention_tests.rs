@@ -88,11 +88,11 @@ async fn tool_retention_resumes_backfill_and_expires_once_after_rollback() {
     assert_eq!(pass(&mut app, at).await, 12);
     assert_eq!(pass(&mut app, at).await, 0);
     let mut expected = command("item1", "thread", 1);
-    expected["output"] = json!("[Tool output expired]");
+    expected["output"] = json!("[truncated]\n".to_owned() + &"x".repeat(2000));
     expected["outputExpired"] = json!(true);
     assert_eq!(item(&mut app, "item1").await, expected);
     let after = store.storage_statistics().await.unwrap();
-    assert!(before.stored_bytes > after.stored_bytes + 80_000);
+    assert!(before.stored_bytes > after.stored_bytes + 64_000);
     assert_eq!(after.reclaimable_bytes, 0);
     assert!(store.storage_compact().await.is_err());
     let backup = fixture.path().with_extension("backup");
@@ -320,7 +320,10 @@ async fn tool_retention_consumes_body_entries_once_until_the_item_changes() {
     assert_eq!(step(&mut app, due, true).await["scanned"], 0);
     assert_eq!(step(&mut app, due, true).await["scanned"], 0);
     let expired = item(&mut app, "large").await;
-    assert_eq!(expired["input"], large["input"]);
+    assert_eq!(
+        expired["input"],
+        "i".repeat(2016) + "\n[4160 characters removed]\n" + &"i".repeat(2016)
+    );
     assert_eq!(expired["outputExpired"], true);
     assert_eq!(item(&mut app, "failed").await, failed);
 
@@ -521,7 +524,7 @@ async fn tool_retention_backfills_and_expires_large_pages_without_skipping_rows(
     assert_eq!(pass(&mut app, due).await, 0);
     for n in 1..=9 {
         let mut expected = command(&format!("large{n}"), "thread", n);
-        expected["output"] = json!("[Tool output expired]");
+        expected["output"] = json!("[truncated]\n".to_owned() + &"x".repeat(2000));
         expected["outputExpired"] = json!(true);
         assert_eq!(item(&mut app, &format!("large{n}")).await, expected);
     }
@@ -571,4 +574,159 @@ async fn tool_retention_resumes_a_short_compaction_page_cut_by_bytes() {
     assert_eq!(pass(&mut app, due).await, 2);
     assert_eq!(pass(&mut app, due).await, 0);
     assert_eq!(item(&mut app, "step5").await, command("step5", "thread", 5));
+}
+
+#[tokio::test]
+async fn tool_retention_caps_old_inputs_without_losing_short_output_or_command_verdict() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    let mut input_only = command("input-only", "thread", 1);
+    input_only["input"] = json!("a".repeat(128 * 1024));
+    input_only["output"] = json!("short verdict");
+    let mut verdict = command("verdict", "thread", 2);
+    verdict["output"] = json!("z".repeat(8192) + "VERDICT: all checks passed 🐟");
+    let mut dynamic = command("dynamic-input", "thread", 3);
+    dynamic["type"] = json!("dynamic_tool");
+    dynamic["toolName"] = json!("read_file");
+    dynamic["input"] = json!({"path":"/fixture/path", "nested":[{"text":"b".repeat(8192)}],
+        "image":{"type":"image","mimeType":"image/png","data":"q".repeat(8192)}});
+    dynamic["output"] = json!("small read result");
+    let mut failed = input_only.clone();
+    failed["id"] = json!("input-failed");
+    failed["exitCode"] = json!(1);
+    let mut no_saving = command("no-saving", "thread", 4);
+    no_saving["output"] = json!("x".repeat(2001));
+    no_saving["diagnostic"] = json!("keep".repeat(2048));
+    for value in [&input_only, &verdict, &dynamic, &failed, &no_saving] {
+        apply(
+            &mut app,
+            "seed",
+            event("turn-item.updated", "thread", value.clone()),
+        )
+        .await
+        .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now()).await, 0);
+    let before = store.storage_statistics().await.unwrap();
+    let due = now() + 30 * DAY;
+    let rolled_back = step(&mut app, due, false).await;
+    assert_eq!(rolled_back["expired"], 3);
+    assert_eq!(item(&mut app, "input-only").await, input_only);
+    assert_eq!(step(&mut app, due, true).await, rolled_back);
+    drop(app);
+    drop(store);
+    let store = fixture.connect().await;
+    let mut app = ApplicationTransactions::new(store.clone());
+    assert_eq!(pass(&mut app, due).await, 0);
+    let kept = item(&mut app, "input-only").await;
+    assert_eq!(kept["output"], input_only["output"]);
+    assert!(kept.get("outputExpired").is_none());
+    assert!(kept["input"].as_str().unwrap().len() < 4096);
+    let kept_verdict = item(&mut app, "verdict").await;
+    assert!(
+        kept_verdict["output"]
+            .as_str()
+            .unwrap()
+            .ends_with("VERDICT: all checks passed 🐟")
+    );
+    assert_eq!(kept_verdict["outputExpired"], true);
+    let kept_dynamic = item(&mut app, "dynamic-input").await;
+    assert_eq!(kept_dynamic["input"]["image"], dynamic["input"]["image"]);
+    assert_eq!(kept_dynamic["input"]["path"], dynamic["input"]["path"]);
+    assert_eq!(kept_dynamic["output"], dynamic["output"]);
+    assert!(
+        kept_dynamic["input"]["nested"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len()
+            < 4096
+    );
+    assert_eq!(item(&mut app, "input-failed").await, failed);
+    assert_eq!(item(&mut app, "no-saving").await, no_saving);
+    let after = store.storage_statistics().await.unwrap();
+    assert!(before.stored_bytes > after.stored_bytes + 125_000);
+    eprintln!(
+        "input retention stored bytes: {} -> {}; saved {}, page removed_bytes {}",
+        before.stored_bytes,
+        after.stored_bytes,
+        before.stored_bytes - after.stored_bytes,
+        rolled_back["removed_bytes"]
+    );
+}
+
+#[tokio::test]
+async fn tool_retention_reindexes_previously_consumed_inputs_once_with_rollback_and_restart() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("seed").await.unwrap();
+    apply(
+        &mut app,
+        "seed",
+        event("thread.created", "thread", thread("thread")),
+    )
+    .await
+    .unwrap();
+    for n in 1..=12 {
+        let mut value = command(&format!("old-input{n}"), "thread", n);
+        value["input"] = json!("a".repeat(8192));
+        value["output"] = json!("small output");
+        apply(
+            &mut app,
+            "seed",
+            event("turn-item.updated", "thread", value),
+        )
+        .await
+        .unwrap();
+    }
+    app.commit("seed").await.unwrap();
+    assert_eq!(pass(&mut app, now()).await, 0);
+    // Model the old policy's completed index: it consumed these bodies without
+    // changing their payload, leaving no item or due entries and no v2 mark.
+    app.begin("v1").await.unwrap();
+    let mut session = app.take("v1").unwrap();
+    for suffix in ["text-policy", "item/", "body/", "due/"] {
+        let prefix = key(&session.catalog, &format!("output-retention/v1/{suffix}"));
+        let rows = session
+            .transaction
+            .scan(&prefix, &prefix_end(&prefix), 100)
+            .await
+            .unwrap();
+        for (key, _) in rows {
+            session.transaction.delete(key).await.unwrap();
+        }
+    }
+    app.finish("v1", session, Ok(())).await.unwrap();
+    app.commit("v1").await.unwrap();
+    let at = now() + 30 * DAY;
+    let rebuilt = step(&mut app, at, false).await;
+    assert_eq!(rebuilt["scanned"], 10);
+    assert_eq!(rebuilt["expired"], 0);
+    assert_eq!(step(&mut app, at, true).await, rebuilt);
+    drop(app);
+    drop(store);
+    let store = fixture.connect().await;
+    let mut app = ApplicationTransactions::new(store);
+    assert_eq!(pass(&mut app, at).await, 12);
+    assert_eq!(pass(&mut app, at).await, 0);
+    assert_eq!(step(&mut app, at, true).await["scanned"], 0);
+    for n in 1..=12 {
+        let value = item(&mut app, &format!("old-input{n}")).await;
+        assert_eq!(value["output"], "small output");
+        assert!(value["input"].as_str().unwrap().len() < 4096);
+    }
 }

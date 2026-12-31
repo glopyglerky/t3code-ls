@@ -16,6 +16,55 @@ The recurring status request uses `storage_footprint` and verifies the file iden
 
 Set `T3_CODE_LS_TOOL_READ_STATS=1` in a test server to log aggregate native item lookups by age on the first observation and every 256 thereafter. These counters reset on restart, include internal and explicit item lookups, and omit timeline scans. They do not measure every user interaction. The log contains no item contents or identifiers.
 
+## December 31 input and verdict port
+
+The partial source batch in [the candidate inventory](../porting/candidate-f00fdfdd-storage.json)
+compares actual main `f00fdfdd89cd31d163a3d894aa5915e418456b58` and published
+nightly `v0.1.19-nightly.20261231.7071` at
+`d2e6487045597eac7601be7837503b8e280b368d`. The three scoped upstream files
+have identical blobs in those revisions. This does not advance the integrated
+source pin or qualify the rest of current upstream.
+
+Eligible native retention now applies upstream's 4,096 UTF-16-unit input cap,
+keeping both ends, and its 2,000-unit command-output tail with the truncation
+marker. Nested dynamic-tool input strings retain their JSON shape and depth
+limit. Image-shaped inputs remain whole conservatively, including image kinds
+upstream does not recognize. Existing eligibility, consent, dependency pins,
+provider scope and byte-bounded transaction ownership remain in force. The
+native output-expired flag stays explicit; previously expired output is not
+reconstructed. Short outputs remain exact, and a replacement that would not
+reduce payload bytes is skipped.
+
+A generation-local version marker starts a one-time, resumable item-index
+rebuild for an existing completed v1 index. This recovers input-heavy candidates
+that v1 consumed without trimming, using the existing ten-row/1 MiB page bounds.
+It retains dependency indexes and updates the version and cursor atomically.
+Rollback and restart tests cover this transition. No engine/schema pin changes.
+
+With the pinned Lustr/BlueFe compatibility compiler, the focused Linux Forge
+run passed 330 selected storage, tools and app tests (six existing storage tests
+ignored), plus the standalone lifecycle fixture with its own argument protocol.
+The final compact oracle fixture is independently rechecked against the same
+immutable upstream functions for 13 ASCII, Unicode and surrogate-boundary cases.
+This qualifies component behavior only. The input-heavy database fixture stored
+324,853 bytes before and 185,147 after maintenance; the page reported 137,327
+payload bytes removed. In the existing backup/reopen fixture, exclusive
+compaction changed allocated bytes from 655,360 to 192,512. Neither observation
+is a paired full-application performance comparison. The stored-byte observation
+used the earlier four-item version of the fixture; the final test also adds an
+unchanged-payload case that proves truncation markers cannot grow a row.
+
+The complete generated plan still requires full fork qualification because no
+verified successful ancestor was available. The required performance-baseline
+command failed with HTTP 422. Both verified supplied Forge executables rejected
+`rit` as unknown despite advertising it. The Rust source guards cannot complete against the Linux input snapshot without
+Git metadata; creating another checkout was prohibited. The unchanged README
+body was separately compared with the integrated Git object in the existing
+checkout. Source guards and the full client/Labs performance matrix remain
+integration requirements; the scoped Git inventory
+and component receipts do not replace them. Private execution paths and signed
+Forge evidence are retained outside this public source tree.
+
 ## Reproducing checks
 
 - Run `cargo test --locked -p t3-code-ls-storage --lib tool_retention -- --nocapture` for expiry boundaries, concurrent dependency changes between pages, rollback, restart, verified backup and offline compaction.

@@ -1,0 +1,285 @@
+{
+  "revision": "f00fdfdd89cd31d163a3d894aa5915e418456b58",
+  "nightly": "d2e6487045597eac7601be7837503b8e280b368d",
+  "sources": [
+    {
+      "path": "apps/server/src/orchestration-v2/toolItemStorage.ts",
+      "blob": "08905681e0bf960a1f13e12e4bdd28e32a36c7fa"
+    },
+    {
+      "path": "packages/provider-core/src/server/handoffBudget.ts",
+      "blob": "43c73c5afc9e4f61b34fcb347f8ff925d259fead"
+    }
+  ],
+  "cases": [
+    {
+      "parts": [],
+      "input": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0,
+        "units": 0
+      },
+      "output": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0,
+        "units": 0
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          4096
+        ]
+      ],
+      "input": {
+        "sha256": "c93eee2d0db02f10acc7460d9576e122dcf8cd53c4bf8dfcae1b3e74ebcfff5a",
+        "bytes": 4096,
+        "units": 4096
+      },
+      "output": {
+        "sha256": "d5ee4567d907c0edd6652875055a45b48f68b63c90a92619fc5a4d753016f4f6",
+        "bytes": 2012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          4097
+        ]
+      ],
+      "input": {
+        "sha256": "08aca3bfa38c942c6442845ee86180b7e7c8c19796c3c6856383ecff68f83cdb",
+        "bytes": 4057,
+        "units": 4057
+      },
+      "output": {
+        "sha256": "d5ee4567d907c0edd6652875055a45b48f68b63c90a92619fc5a4d753016f4f6",
+        "bytes": 2012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "é",
+          8192
+        ]
+      ],
+      "input": {
+        "sha256": "8b5d794b9afd22ee366f9690eb9a6c0f5793c8dffba1d2754581d7d6842d9f12",
+        "bytes": 8091,
+        "units": 4059
+      },
+      "output": {
+        "sha256": "8a3ba95e882914adbdfc3325a51a3d418aff82036aa2906f9658a67d274fb379",
+        "bytes": 4012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "🐟",
+          4096
+        ]
+      ],
+      "input": {
+        "sha256": "b847f470adcbbf633a2e05746e266a67f7827f7a1ffa279eeac5e5f90009d154",
+        "bytes": 8091,
+        "units": 4059
+      },
+      "output": {
+        "sha256": "7991a81999c8d905f4c17ce0aa187d1e566346a984708118261762520d78144a",
+        "bytes": 4012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          2015
+        ],
+        [
+          "🐟",
+          1
+        ],
+        [
+          "m",
+          6000
+        ],
+        [
+          "🐟",
+          1
+        ],
+        [
+          "b",
+          2015
+        ]
+      ],
+      "input": {
+        "sha256": "5c822e4a445ede44e482213e4832660529c9e57e8f4fda00d21cb256e31053ea",
+        "bytes": 4057,
+        "units": 4057
+      },
+      "output": {
+        "sha256": "3b01c1acb9fec3c98d036922f303b1954f75575ba5e7a1787290c34da0fb8f68",
+        "bytes": 2012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          2016
+        ],
+        [
+          "🐟",
+          1
+        ],
+        [
+          "m",
+          6000
+        ],
+        [
+          "🐟",
+          1
+        ],
+        [
+          "b",
+          2016
+        ]
+      ],
+      "input": {
+        "sha256": "deeffb8ca11284558b40edcf20d90badd82b9df16db2be805f2d8c449a28d4ea",
+        "bytes": 4059,
+        "units": 4059
+      },
+      "output": {
+        "sha256": "3b01c1acb9fec3c98d036922f303b1954f75575ba5e7a1787290c34da0fb8f68",
+        "bytes": 2012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          2000
+        ]
+      ],
+      "input": {
+        "sha256": "c4a700f85b7e9e5cdbdc51170409ee2ad48bebe2f2f0957a067937531a0a3c42",
+        "bytes": 2000,
+        "units": 2000
+      },
+      "output": {
+        "sha256": "c4a700f85b7e9e5cdbdc51170409ee2ad48bebe2f2f0957a067937531a0a3c42",
+        "bytes": 2000,
+        "units": 2000
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          2001
+        ]
+      ],
+      "input": {
+        "sha256": "a0b153f094495e7397ecded317f606264cb1b8dd33e650ddd4be00c2674aa5e7",
+        "bytes": 2001,
+        "units": 2001
+      },
+      "output": {
+        "sha256": "d5ee4567d907c0edd6652875055a45b48f68b63c90a92619fc5a4d753016f4f6",
+        "bytes": 2012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "🐟",
+          1000
+        ]
+      ],
+      "input": {
+        "sha256": "84ee7aa7fed6ee37b3e1195ca4b7eafb19658c76973cd97e57f0d42036910c96",
+        "bytes": 4000,
+        "units": 2000
+      },
+      "output": {
+        "sha256": "84ee7aa7fed6ee37b3e1195ca4b7eafb19658c76973cd97e57f0d42036910c96",
+        "bytes": 4000,
+        "units": 2000
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          1
+        ],
+        [
+          "🐟",
+          1000
+        ]
+      ],
+      "input": {
+        "sha256": "cb26a1c1d6cd19949323ea0e94f4879ef7ee1cb557d836def3c267a5d4a3aba7",
+        "bytes": 4001,
+        "units": 2001
+      },
+      "output": {
+        "sha256": "7991a81999c8d905f4c17ce0aa187d1e566346a984708118261762520d78144a",
+        "bytes": 4012,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "a",
+          8192
+        ],
+        [
+          "verdict ✓",
+          1
+        ]
+      ],
+      "input": {
+        "sha256": "bc57711ffae86973274fdc04d787135e8b9f48dfdf357170347d7f136edb830f",
+        "bytes": 4061,
+        "units": 4059
+      },
+      "output": {
+        "sha256": "76576a427cf7e3517162dd592c3d33340ec9e9253303640b3bdccaa1f37fd2a0",
+        "bytes": 2014,
+        "units": 2012
+      }
+    },
+    {
+      "parts": [
+        [
+          "\n\"\\\t",
+          2100
+        ]
+      ],
+      "input": {
+        "sha256": "5a2f517b666d06c661823221efcf224d9c038bb3b31422322e9b2d8257e33020",
+        "bytes": 4059,
+        "units": 4059
+      },
+      "output": {
+        "sha256": "d682570c2c8297faee503b9a325c7db950f2ee23c02a6fdcfaef8e2f77cfc1f7",
+        "bytes": 2012,
+        "units": 2012
+      }
+    }
+  ]
+}

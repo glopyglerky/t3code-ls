@@ -1519,7 +1519,11 @@
         "apps/server/src/persistence/redb_message_search_text.rs",
         "apps/server/src/persistence/redb_schema_upgrade.rs",
         "apps/server/src/persistence/redb_schema_upgrade_tests.rs",
-        "apps/server/src/persistence/redb_turn_item_counts.rs"
+        "apps/server/src/persistence/redb_turn_item_counts.rs",
+        "apps/server/src/persistence/redb_tool_retention.rs",
+        "apps/server/src/persistence/redb_tool_retention_text.rs",
+        "apps/server/src/persistence/redb_tool_retention_tests.rs",
+        "apps/server/src/persistence/retention-text-oracle.json"
       ],
       "adapter_paths": [
         ".github/workflows/hybrid.yml",
