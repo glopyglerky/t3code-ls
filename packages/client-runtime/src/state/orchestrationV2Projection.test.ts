@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   type ThreadPullRequestLink,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ExecutionNode,
+  EventId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -906,4 +908,165 @@ describe("provider-thread.updated", () => {
       ProviderThreadId.make("provider-thread-foreign"),
     ]);
   });
+});
+
+function nodeOf(id: string, status: OrchestrationV2ExecutionNode["status"]) {
+  return {
+    id: NodeId.make(id),
+    threadId,
+    runId,
+    parentNodeId: null,
+    rootNodeId: NodeId.make("node-root"),
+    kind: "tool_call",
+    status,
+    countsForRun: true,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    runtimeRequestId: null,
+    checkpointScopeId: null,
+    startedAt: now,
+    completedAt: null,
+  } satisfies OrchestrationV2ExecutionNode;
+}
+
+it("reads loaded history ids once while a long partial thread streams new work", () => {
+  const size = 1000;
+  const added = 20;
+  let idReads = 0;
+  const items = Array.from({ length: size }, (_, index) => {
+    const item = commandItem(`item-${index}`, "before", index);
+    return {
+      ...item,
+      get id() {
+        idReads++;
+        return item.id;
+      },
+    };
+  });
+  const nodes = Array.from({ length: size }, (_, index) => {
+    const node = nodeOf(`node-${index}`, "completed");
+    return {
+      ...node,
+      get id() {
+        idReads++;
+        return node.id;
+      },
+    };
+  });
+  const rows = items.map((item, position) => ({
+    item,
+    position,
+    visibility: "local" as const,
+    sourceThreadId: threadId,
+    get sourceItemId() {
+      idReads++;
+      return TurnItemId.make(`item-${position}`);
+    },
+  }));
+  let projection: OrchestrationV2ThreadProjection | null = {
+    ...emptyProjection,
+    runs: [{ ...run, status: "running" }],
+    nodes,
+    turnItems: items,
+    visibleTurnItems: rows,
+  };
+  const apply = (
+    event:
+      | { readonly type: "node.updated"; readonly payload: OrchestrationV2ExecutionNode }
+      | { readonly type: "turn-item.updated"; readonly payload: OrchestrationV2TurnItem },
+  ) => {
+    projection = applyOrchestrationV2ProjectionEvent(
+      projection,
+      { id: EventId.make("live"), threadId, occurredAt: now, ...event },
+      { partialTimeline: true, latestLocalTurnOrdinal: size - 1 },
+    );
+  };
+  for (let index = size; index < size + added; index += 1) {
+    const started = { ...commandItem(`item-${index}`, "", index), status: "running" as const };
+    apply({ type: "turn-item.updated", payload: started });
+    apply({ type: "node.updated", payload: nodeOf(`node-${index}`, "running") });
+    apply({ type: "turn-item.updated", payload: commandItem(`item-${index}`, "done", index) });
+    apply({ type: "node.updated", payload: nodeOf(`node-${index}`, "completed") });
+  }
+
+  expect(projection?.visibleTurnItems).toHaveLength(size + added);
+  expect(projection?.nodes).toHaveLength(size + added);
+  // Each new item still finds its visible position, which reads every row once.
+  expect(idReads, "historical id reads").toBeLessThan(size * (added + 5));
+});
+
+it("matches a full scan for long entity and item arrays across appends, rebuilds and branches", () => {
+  const size = 300;
+  const nodes = [
+    nodeOf("node-0", "pending"),
+    ...Array.from({ length: size }, (_, index) => nodeOf(`node-${index}`, "completed")),
+  ];
+  const items = [
+    commandItem("item-0", "duplicate"),
+    ...Array.from({ length: size }, (_, index) => commandItem(`item-${index}`, "before", index)),
+  ];
+  const base = { ...emptyProjection, runs: [run], nodes, turnItems: items };
+  const upsertFirst = <T extends { readonly id: unknown }>(list: ReadonlyArray<T>, entry: T) => {
+    const index = list.findIndex((candidate) => candidate.id === entry.id);
+    return index === -1 ? [...list, entry] : list.with(index, entry);
+  };
+  const upsertLast = <T extends { readonly id: unknown }>(list: ReadonlyArray<T>, entry: T) => {
+    const index = list.findLastIndex((candidate) => candidate.id === entry.id);
+    return index === -1 ? [...list, entry] : list.with(index, entry);
+  };
+  let step = 0;
+  const update = (projection: OrchestrationV2ThreadProjection, target: number) => {
+    step += 1;
+    const node = nodeOf(`node-${target}`, "running");
+    const item = commandItem(`item-${target}`, `v${step}`, target);
+    let next = projection;
+    for (const event of [
+      { type: "node.updated", payload: node },
+      { type: "turn-item.updated", payload: item },
+    ] as const) {
+      const updated = applyOrchestrationV2ProjectionEvent(next, {
+        ...event,
+        id: EventId.make(`event-${step}-${event.type}`),
+        threadId,
+        occurredAt: now,
+      });
+      if (updated === null) throw new Error("Projection unexpectedly disappeared");
+      next = updated;
+    }
+    return { next, node, item };
+  };
+  let live: OrchestrationV2ThreadProjection = base;
+  let expectedNodes: ReadonlyArray<OrchestrationV2ExecutionNode> = nodes;
+  let expectedItems: ReadonlyArray<OrchestrationV2TurnItem> = items;
+  const liveUpdate = (target: number) => {
+    const { next, node, item } = update(live, target);
+    live = next;
+    expectedNodes = upsertFirst(expectedNodes, node);
+    expectedItems = upsertLast(expectedItems, item);
+  };
+  const expectLive = () => {
+    expect(live.nodes).toEqual(expectedNodes);
+    expect(live.turnItems).toEqual(expectedItems);
+  };
+
+  // Duplicate ids: nodes replace the first match, turn items the last.
+  liveUpdate(0);
+  expectLive();
+  // Appended ids are found past the indexed prefix, then after it is rebuilt.
+  for (let target = size; target < size + 100; target += 1) liveUpdate(target);
+  liveUpdate(size);
+  expectLive();
+  for (let target = size + 100; target < size + 140; target += 1) liveUpdate(target);
+  expect(live.nodes.length - nodes.length).toBeGreaterThan(128);
+  liveUpdate(size + 1);
+  liveUpdate(0);
+  expectLive();
+
+  // A branch from the original base sees none of the live appends.
+  for (const target of [0, size + 1]) {
+    const { next, node, item } = update(base, target);
+    expect(next.nodes).toEqual(upsertFirst(nodes, node));
+    expect(next.turnItems).toEqual(upsertLast(items, item));
+  }
 });
