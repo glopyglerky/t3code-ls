@@ -1599,9 +1599,16 @@ layer("ProviderEventIngestorV2", (it) => {
           },
         ],
       });
+      const preview = {
+        ...toolItem("turn-item:file-preview", 3, "Read", {
+          content: [{ type: "image", mimeType: "image/png", data: readBase64 }],
+          attachments: [{ url: `data:image/png;base64,${readBase64}` }],
+        }),
+        viewedImagePath: "/repo/file.png",
+      };
 
       yield* eventSink.write({ events: [threadEvent] });
-      for (const turnItem of [read, screenshot]) {
+      for (const turnItem of [read, screenshot, preview]) {
         yield* ingestor.ingestNormalized({
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,
@@ -1625,6 +1632,16 @@ layer("ProviderEventIngestorV2", (it) => {
 
       assert.equal(storedJson.includes(readBase64), false);
       assert.equal(storedJson.includes(screenshotBase64), true);
+      const projectedPreview = yield* projectionStore.getTurnItem({
+        threadId: threadEvent.threadId,
+        itemId: preview.id,
+      });
+      assert.ok(projectedPreview?.type === "dynamic_tool");
+      assert.equal(projectedPreview.viewedImagePath, preview.viewedImagePath);
+      assert.deepEqual(projectedPreview.output, {
+        content: [{ type: "image", mimeType: "image/png", sizeBytes: 30_000 }],
+        attachments: [{ sizeBytes: 30_000 }],
+      });
       assert.deepEqual(projectedRead?.type === "dynamic_tool" ? projectedRead.output : null, {
         type: "image",
         file: { type: "image/png", originalSize: 30_000, sizeBytes: 30_000 },
