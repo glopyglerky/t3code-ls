@@ -2832,3 +2832,85 @@ async fn indexes_094_native_matches_sqlite_shared_vectors_and_point_selection() 
     drop(app);
     store.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn batch_095_inline_flag_matches_sqlite_and_live_writes_follow_rollback_reopen() {
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/batch-095-096.json")).unwrap();
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let mut app = initialize(&store).await;
+    prepare(&store).await;
+    prepare_reads(&store).await;
+    app.begin("vectors").await.unwrap();
+    let mut session = app.take("vectors").unwrap();
+    for (i, case) in vectors["inline"].as_array().unwrap().iter().enumerate() {
+        let mut row = index_094_row(
+            ITEMS,
+            &format!("case-{i}"),
+            "thread",
+            case["raw"].as_str().unwrap(),
+        );
+        row.insert("type".into(), text_cell(case["kind"].as_str().unwrap()));
+        write_row(&mut session.transaction, &session.catalog, ITEMS, row)
+            .await
+            .unwrap();
+        let stored = read_row(
+            &mut session.transaction,
+            &session.catalog,
+            ITEMS,
+            &[text_cell(&format!("case-{i}"))],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            integer(&stored.row, "inline_work_output").unwrap(),
+            case["expected"].as_i64().unwrap(),
+            "case {i}"
+        );
+    }
+    app.finish("vectors", session, Ok(())).await.unwrap();
+    app.rollback("vectors").await.unwrap();
+    let tool = |marker: bool| json!({"id":"tool","threadId":"thread","runId":null,"nodeId":null,"providerThreadId":null,"providerTurnId":null,"parentItemId":null,"ordinal":1,"type":"dynamic_tool","status":"completed","updatedAt":NOW,"toolName":if marker {"send_to_user"}else{"ordinary"}});
+    app.begin("write").await.unwrap();
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "thread", tool(true)),
+    )
+    .await
+    .unwrap();
+    app.savepoint("write", "saved").await.unwrap();
+    apply(
+        &mut app,
+        "write",
+        event("turn-item.updated", "thread", tool(false)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        integer(&get(&mut app, ITEMS, "tool").await, "inline_work_output").unwrap(),
+        0
+    );
+    app.rollback_to("write", "saved").await.unwrap();
+    app.release("write", "saved").await.unwrap();
+    assert_eq!(
+        integer(&get(&mut app, ITEMS, "tool").await, "inline_work_output").unwrap(),
+        1
+    );
+    app.commit("write").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let mut app = ApplicationTransactions::new(store.clone());
+    app.begin("read").await.unwrap();
+    let query = serde_json::from_value(
+        json!({"kind":"timeline","thread_id":"thread","include_persistent_output":true}),
+    )
+    .unwrap();
+    let timeline = app.projection_window_query("read", query).await.unwrap();
+    assert_eq!(timeline[0]["persistent_output"], 1);
+    app.rollback("read").await.unwrap();
+    drop(app);
+    store.shutdown().await.unwrap();
+}

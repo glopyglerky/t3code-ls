@@ -39,9 +39,9 @@ assert any("attempt_idx" in row[3] for row in attempt_plan), attempt_plan
 assert shape == [db.execute(f"PRAGMA table_info({name})").fetchall() for name in ["orchestration_v2_projection_turn_items", "orchestration_v2_projection_provider_turns"]]
 old = subprocess.check_output(["git", "show", "c1beb4bdfb83299df6c95dbd6d036e7fc61477d3:apps/server/src/persistence/omdb-schema.json"], cwd=root)
 assert (persistence / "omdb-schema-92.json").read_bytes() == old
-previous, middle, current = [json.loads((persistence / name).read_text()) for name in ["omdb-schema-92.json","omdb-schema-93.json","omdb-schema.json"]]
+previous, middle, current = [json.loads((persistence / name).read_text()) for name in ["omdb-schema-92.json","omdb-schema-93.json","omdb-schema-94.json"]]
 assert current["schema"] == previous["schema"] == middle["schema"]
 assert current["migrations"][:92] == previous["migrations"] and current["migrations"][:93] == middle["migrations"]
-for name, digest in current["sources"].items():
+for name, digest in json.loads((persistence / "omdb-schema.json").read_text())["sources"].items():
     assert hashlib.sha256((root/name).read_bytes()).hexdigest() == digest, name
 print(json.dumps({"sqlite":sqlite3.sqlite_version,"string_id_vectors":len(fixture["cases"]),"message_ordinals":actual,"message_plan":message_plan,"attempt_plan":attempt_plan,"exact_schema_92":True,"exact_schema_93_prefix":True,"table_shape_unchanged":True,"source_hashes":len(current["sources"])}))

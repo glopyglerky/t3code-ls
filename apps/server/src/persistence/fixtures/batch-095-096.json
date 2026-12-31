@@ -1,0 +1,211 @@
+{
+  "inline": [
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"htmlRender\":1}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"t3McpApp\":{}}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"viewedImagePath\":\"p\"}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"mcp.delegate_task\"}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"prefix.send_to_user\"}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"sentMessage\":{}}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"delegate雪task\"}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"send雪to\nuser\"}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\": \"delegate_task\"}",
+      "expected": 0
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"other\",\"toolName\":\"delegate_task\"}",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{bad HTMLRENDER",
+      "expected": 1
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "nul\u0000htmlRender",
+      "expected": 0
+    },
+    {
+      "kind": "assistant_message",
+      "raw": "{\"sentMessage\":1}",
+      "expected": 0
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"text\":\"boring\"}",
+      "expected": 0
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"delegateXXtask\"}",
+      "expected": 0
+    },
+    {
+      "kind": "dynamic_tool",
+      "raw": "{\"toolName\":\"sendXXto_user\"}",
+      "expected": 0
+    }
+  ],
+  "threads": [
+    {
+      "id": "pending",
+      "raw": " { \"n\":1.2300, \"titleRegeneration\":{\"requestId\":\"p\"} }",
+      "expected": " { \"n\":1.2300, \"titleRegeneration\":{\"requestId\":\"p\"} }"
+    },
+    {
+      "id": "running",
+      "raw": "{\"titleRegeneration\":{\"requestId\":\"r\"}}",
+      "expected": "{\"titleRegeneration\":{\"requestId\":\"r\"}}"
+    },
+    {
+      "id": "stale",
+      "raw": " { \"n\":1e+02,\"titleRegeneration\":{\"requestId\":\"old\"},\"keep\":\"x\" }",
+      "expected": "{\"n\":1e+02,\"titleRegeneration\":null,\"keep\":\"x\"}"
+    },
+    {
+      "id": "done",
+      "raw": "{\"titleRegeneration\":{\"requestId\":\"done\"}}",
+      "expected": "{\"titleRegeneration\":null}"
+    },
+    {
+      "id": "foreign",
+      "raw": "{\"titleRegeneration\":{\"requestId\":\"p\"}}",
+      "expected": "{\"titleRegeneration\":null}"
+    },
+    {
+      "id": "missing",
+      "raw": "{\"titleRegeneration\":{}}",
+      "expected": "{\"titleRegeneration\":null}"
+    },
+    {
+      "id": "null",
+      "raw": "{\"titleRegeneration\":null}",
+      "expected": "{\"titleRegeneration\":null}"
+    },
+    {
+      "id": "array",
+      "raw": "{\"titleRegeneration\":[]}",
+      "expected": "{\"titleRegeneration\":[]}"
+    },
+    {
+      "id": "absent",
+      "raw": "{\"n\":1}",
+      "expected": "{\"n\":1}"
+    },
+    {
+      "id": "malformed",
+      "raw": "{bad",
+      "expected": "{bad"
+    },
+    {
+      "id": "integer",
+      "raw": "{\"titleRegeneration\":{\"requestId\":7}}",
+      "expected": "{\"titleRegeneration\":{\"requestId\":7}}"
+    },
+    {
+      "id": "boolean",
+      "raw": "{\"titleRegeneration\":{\"requestId\":true}}",
+      "expected": "{\"titleRegeneration\":{\"requestId\":true}}"
+    },
+    {
+      "id": "object",
+      "raw": "{\"titleRegeneration\":{\"requestId\":{}}}",
+      "expected": "{\"titleRegeneration\":{\"requestId\":{}}}"
+    },
+    {
+      "id": "duplicate",
+      "raw": "{\"titleRegeneration\":{\"requestId\":\"old\"},\"titleRegeneration\":{\"requestId\":\"p\"}}",
+      "expected": "{\"titleRegeneration\":null,\"titleRegeneration\":{\"requestId\":\"p\"}}"
+    },
+    {
+      "id": "escaped",
+      "raw": "{\"titl\\u0065Regeneration\":{\"requestId\":\"e\"}}",
+      "expected": "{\"titl\\u0065Regeneration\":{\"requestId\":\"e\"}}"
+    }
+  ],
+  "jobs": [
+    {
+      "thread": "pending",
+      "command": "p",
+      "status": "pending",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "running",
+      "command": "r",
+      "status": "running",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "done",
+      "command": "done",
+      "status": "succeeded",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "other",
+      "command": "p",
+      "status": "pending",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "integer",
+      "command": "7",
+      "status": "pending",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "boolean",
+      "command": "1",
+      "status": "pending",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "object",
+      "command": "{}",
+      "status": "pending",
+      "kind": "thread-title.generate"
+    },
+    {
+      "thread": "escaped",
+      "command": "e",
+      "status": "pending",
+      "kind": "thread-title.generate"
+    }
+  ]
+}

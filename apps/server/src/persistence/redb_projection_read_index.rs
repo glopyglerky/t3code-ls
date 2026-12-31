@@ -487,6 +487,14 @@ pub(crate) async fn is_prepared(session: &mut Session) -> Result<bool> {
 }
 
 pub(crate) async fn ensure_ready(session: &mut Session) -> Result<()> {
+    if !table(&session.catalog, ITEMS)?
+        .columns
+        .iter()
+        .any(|column| column == "inline_work_output")
+    {
+        return Err(Error::IncompatibleStore);
+    }
+
     ready(session).await?;
     if !is_prepared(session).await? {
         return Err(invalid("projection read indexes are not prepared"));

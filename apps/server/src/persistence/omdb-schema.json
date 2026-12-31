@@ -376,6 +376,14 @@
     {
       "id": "94",
       "name": "TurnItemMessageOrdinalIndex"
+    },
+    {
+      "id": "95",
+      "name": "TurnItemInlineWorkOutput"
+    },
+    {
+      "id": "96",
+      "name": "RepairStaleTitleRegeneration"
     }
   ],
   "schema": {
@@ -907,7 +915,8 @@
           "type",
           "status",
           "updated_at",
-          "payload_json"
+          "payload_json",
+          "inline_work_output"
         ],
         "primary_key": [
           "turn_item_id"
@@ -1231,7 +1240,7 @@
     ]
   },
   "sources": {
-    "apps/server/src/persistence/Migrations.ts": "abd310ddfc5f87806db494d3f3a559d29a644fee2ae73536cf8c6dba01f6e785",
+    "apps/server/src/persistence/Migrations.ts": "ba4bb0456c093414ea9183a86bc29a2f386cb5281bbde6a4020ec66123f7c74b",
     "apps/server/src/persistence/Migrations/001_OrchestrationEvents.ts": "aa225c01eb205ed475b473b04e230da564af8fd32324d9e803f52bb9df26330a",
     "apps/server/src/persistence/Migrations/002_OrchestrationCommandReceipts.ts": "f178d1d325229e8423d416d14ad1bc85766704b539baa30a28f17350dc1f02ee",
     "apps/server/src/persistence/Migrations/003_CheckpointDiffBlobs.ts": "415f5e22bae6eb552edf4454a9fd1ae8be3f8e9ba4fa0305d675d7f925b6591d",
@@ -1326,6 +1335,8 @@
     "apps/server/src/persistence/Migrations/092_QueuedTurnInputIndexJsonValid.ts": "b9a2b01e7bfc264c77ce194e419aaf071cdee1b5a2bd3bedc31e818bd06ad464",
     "apps/server/src/persistence/Migrations/093_ProviderTurnAttemptIndex.ts": "916f82e01de4a388150a4e6bb7c61f2ef06ad29b0842223c61f8eea3edf66049",
     "apps/server/src/persistence/Migrations/094_TurnItemMessageOrdinalIndex.ts": "937308b2e33cae6b83a0ee07f0f528578210a099294dc1229592d0699566e5e4",
+    "apps/server/src/persistence/Migrations/095_TurnItemInlineWorkOutput.ts": "de1b1ff781ab116d3d714958cd8d5072fc155af74710f6053ddfc78e20e31cdb",
+    "apps/server/src/persistence/Migrations/096_RepairStaleTitleRegeneration.ts": "38f58a3e53a03ec19268e445fcb9202a2c974912d36d5bc37493a72888ac5daf",
     "apps/server/src/persistence/Migrations/OrchestrationV2/ApplicationEventSequenceIndexes.ts": "2a0201e505ad468d0a2cbfc5860725d1b9ded91e1d0f4e275cdb106b26d5dcd9",
     "apps/server/src/persistence/Migrations/OrchestrationV2/ApplicationEventSource.ts": "b0e4ed8c72dd7b9186c822c9c38dc7f191336abcd92cf5f367049574a06dafa1",
     "apps/server/src/persistence/Migrations/OrchestrationV2/EffectCancellation.ts": "d73145d2b0fe4907074cfc13cdfdcc319efd17a4440d2649897fc816d30f8204",

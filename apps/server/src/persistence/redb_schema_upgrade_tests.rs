@@ -183,7 +183,7 @@ async fn populated_80_upgrade_is_exclusive_atomic_and_preserves_original_rows() 
             .unwrap()
             .migrations
             .len(),
-        94
+        96
     );
     let mut tx = store.db.begin_read_only().await.unwrap();
     let target = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
@@ -229,7 +229,7 @@ async fn populated_80_upgrade_is_exclusive_atomic_and_preserves_original_rows() 
     assert!(!store.bootstrap_application().await.unwrap().initialized);
     store.shutdown().await.unwrap();
     let reopened = fixture.connect().await;
-    assert_eq!(reopened.application_migrations().await.unwrap().len(), 94);
+    assert_eq!(reopened.application_migrations().await.unwrap().len(), 96);
     assert!(!reopened.bootstrap_application().await.unwrap().initialized);
     reopened.shutdown().await.unwrap();
 }
@@ -456,7 +456,7 @@ async fn imported_upgrade_retains_receipt_and_requires_exact_durable_lineage_on_
         .unwrap();
     assert_eq!(replayed, receipt);
     let target = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
-    let key = lineage_key(&target);
+    let key = batch_lineage_key(&target);
     let original = store.db.read(&key).await.unwrap().unwrap();
     let mut changed: Value = serde_json::from_slice(&original).unwrap();
     changed["source"]["generation"] = json!("unrelated");
@@ -486,7 +486,7 @@ async fn imported_upgrade_retains_receipt_and_requires_exact_durable_lineage_on_
     tx.put(key, original).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(store.application_import().await.unwrap().unwrap(), receipt);
-    assert_eq!(store.application_migrations().await.unwrap().len(), 94);
+    assert_eq!(store.application_migrations().await.unwrap().len(), 96);
     store.shutdown().await.unwrap();
 }
 
@@ -567,12 +567,6 @@ async fn fixture_88() -> (TestFixture, Store, ApplicationCatalog) {
         .upgrade_application_80(source, definition_88().unwrap())
         .await
         .unwrap();
-    while !store
-        .prepare_application_projection_reads()
-        .await
-        .unwrap()
-        .prepared
-    {}
     let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
     // Model an already prepared 88 store: its strict read-index witness has no
     // knowledge of the two new migration-89 JSON expressions.
@@ -789,13 +783,7 @@ async fn isolated_trial_upgrades_88_without_changing_the_stopped_source() {
             let upgraded =
                 decode_catalog(&candidate.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
             let expected = definition().unwrap();
-            let mut expected_catalog = target_94(
-                &target_92(
-                    &target_89(&catalog, &definition_91().unwrap()),
-                    &definition_92().unwrap(),
-                ),
-                &expected,
-            );
+            let mut expected_catalog = batch::target_batch(&catalog, &expected);
             expected_catalog.prepared_service_activation_v1 = activation.clone();
             assert_eq!(upgraded, expected_catalog);
             assert_eq!(
@@ -1119,17 +1107,11 @@ async fn index_only_88_upgrade_rebuilds_after_interruption_preserves_counts_and_
             .unwrap()
             .migrations
             .len(),
-        94
+        96
     );
     assert_eq!(generation_bytes(&store, &source).await, before);
     let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
-    assert_eq!(
-        active,
-        target_94(
-            &target_92(&target, &definition_92().unwrap()),
-            &definition().unwrap()
-        )
-    );
+    assert_eq!(active, batch::target_batch(&source, &definition().unwrap()));
     let mut tx = store.db.begin_read_only().await.unwrap();
     for (run, expected) in [("run", 2), ("", 1)] {
         let count = read_row(
@@ -1145,6 +1127,12 @@ async fn index_only_88_upgrade_rebuilds_after_interruption_preserves_counts_and_
     }
     tx.rollback().await.unwrap();
 
+    while !store
+        .prepare_application_projections()
+        .await
+        .unwrap()
+        .prepared
+    {}
     let mut app = ApplicationTransactions::new(store.clone());
     app.begin("write").await.unwrap();
     let expected = vec!["thread-00".to_string(), "thread-new".to_string()];
@@ -1250,13 +1238,7 @@ async fn direct_88_import_and_80_88_89_chain_retain_the_original_receipt_and_exa
         let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
         assert_eq!(
             active,
-            target_94(
-                &target_92(
-                    &target_89(&intermediate, &definition_91().unwrap()),
-                    &definition_92().unwrap()
-                ),
-                &definition().unwrap()
-            )
+            batch::target_batch(&intermediate, &definition().unwrap())
         );
         assert_eq!(generation_bytes(&store, &original).await, original_rows);
         assert_eq!(
@@ -1271,7 +1253,7 @@ async fn direct_88_import_and_80_88_89_chain_retain_the_original_receipt_and_exa
         let receipt = store.application_import().await.unwrap().unwrap();
         assert_eq!(receipt.generation, imported.generation);
         assert_eq!(receipt.summary, imported.summary);
-        let key = lineage_91_key(&active);
+        let key = batch_lineage_key(&active);
         let good = store.db.read(&key).await.unwrap().unwrap();
         let mut wrong: Value = serde_json::from_slice(&good).unwrap();
         wrong["source"]["generation"] = json!("unrelated");
@@ -3795,7 +3777,7 @@ async fn connect_upgrade_preserves_legacy_auth_rows_and_import_receipt_across_re
             .unwrap()
             .migrations
             .len(),
-        94
+        96
     );
     assert_eq!(generation_bytes(&store, &source).await, original);
     assert_eq!(
@@ -3806,13 +3788,7 @@ async fn connect_upgrade_preserves_legacy_auth_rows_and_import_receipt_across_re
     let store = Store::open_read_only(fixture.path()).await.unwrap();
     let mut tx = store.db.begin_read_only().await.unwrap();
     let active = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
-    assert_eq!(
-        active,
-        target_94(
-            &target_92(&projected, &definition_92().unwrap()),
-            &definition().unwrap()
-        )
-    );
+    assert_eq!(active, batch::target_batch(&source, &definition().unwrap()));
     assert!(table(&active, "auth_connect_devices").is_ok());
     for i in 0..(PAGE + 3) {
         let pk = [text_cell(&i.to_string())];
@@ -3846,7 +3822,7 @@ async fn index_092_fault_child() {
         .unwrap();
     let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
     assert!(store.application_migrations().await.unwrap() == definition_91().unwrap().migrations);
-    let target = target_92(&source, &definition().unwrap());
+    let target = target_92(&source, &definition_92().unwrap());
     store
         .upgrade_stage(&source, &target, Stage::Clear)
         .await
@@ -3951,7 +3927,7 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
     tx.commit().await.unwrap();
     let original = generation_bytes(&store, &source).await;
     let result = store.bootstrap_application().await.unwrap();
-    assert_eq!(result.migrations.len(), 94);
+    assert_eq!(result.migrations.len(), 96);
     assert_eq!(generation_bytes(&store, &source).await, original);
     assert_eq!(store.db.read(&receipt_key).await.unwrap().unwrap(), receipt);
     assert_eq!(
@@ -3991,14 +3967,14 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
             .unwrap()
             .migrations
             .len(),
-        94
+        96
     );
     assert_eq!(
         store.application_import().await.unwrap().unwrap().summary,
         imported.summary
     );
     let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
-    let key = lineage_92_key(&active);
+    let key = batch_lineage_key(&active);
     let original_link = store.db.read(&key).await.unwrap().unwrap();
     for fault in ["missing", "foreign-version", "cycle"] {
         let mut tx = store.db.begin().await.unwrap();
@@ -4026,7 +4002,7 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
     }
     store.shutdown().await.unwrap();
     // Exact prior names are required even when the physical schema is identical.
-    for variant in ["wrong-name", "future-95"] {
+    for variant in ["wrong-name", "future-97"] {
         let f = TestFixture::start().await;
         let s = f.initialize().await;
         let a = f.path().with_extension("foreign.ndjson");
@@ -4048,6 +4024,14 @@ async fn index_092_exact_91_receipt_interruption_and_unknown_history_refusal() {
             });
             d.migrations.push(Migration {
                 id: "95".into(),
+                name: "TurnItemInlineWorkOutput".into(),
+            });
+            d.migrations.push(Migration {
+                id: "96".into(),
+                name: "RepairStaleTitleRegeneration".into(),
+            });
+            d.migrations.push(Migration {
+                id: "97".into(),
                 name: "ForeignFuture".into(),
             });
         }
@@ -4079,7 +4063,7 @@ async fn indexes_094_upgrade_fault_child() {
         prior == definition_92().unwrap().migrations
             || prior == definition_93().unwrap().migrations
     );
-    let target = target_94(&source, &definition().unwrap());
+    let target = target_94(&source, &definition_94().unwrap());
     store
         .upgrade_stage(&source, &target, Stage::Clear)
         .await
@@ -4204,7 +4188,7 @@ async fn indexes_094_exact_92_and_93_receipts_survive_fault_replay_and_reject_fo
                 .unwrap()
                 .migrations
                 .len(),
-            94
+            96
         );
         assert_eq!(generation_bytes(&store, &source).await, original);
         assert_eq!(std::fs::read(&archive).unwrap(), archive_bytes);
@@ -4248,7 +4232,7 @@ async fn indexes_094_exact_92_and_93_receipts_survive_fault_replay_and_reject_fo
         app.rollback("read").await.unwrap();
         drop(app);
         let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
-        let key = lineage_94_key(&active);
+        let key = batch_lineage_key(&active);
         let link = store.db.read(&key).await.unwrap().unwrap();
         for fault in ["missing", "cycle", "foreign-version"] {
             let mut tx = store.db.begin().await.unwrap();
@@ -4285,7 +4269,7 @@ async fn indexes_094_exact_92_and_93_receipts_survive_fault_replay_and_reject_fo
                 .unwrap()
                 .migrations
                 .len(),
-            94
+            96
         );
         assert_eq!(
             store.application_import().await.unwrap().unwrap().summary,
@@ -4315,4 +4299,525 @@ async fn indexes_094_exact_92_and_93_receipts_survive_fault_replay_and_reject_fo
         assert_eq!(generation_bytes(&s, &c).await, before);
         s.shutdown().await.unwrap();
     }
+}
+
+fn batch_096_row(
+    catalog: &ApplicationCatalog,
+    name: &str,
+    id: &str,
+    raw: &str,
+) -> Map<String, Value> {
+    let mut row: Map<String, Value> = table(catalog, name)
+        .unwrap()
+        .columns
+        .iter()
+        .map(|column| (column.clone(), text_cell("fixture")))
+        .collect();
+    row.insert(
+        table(catalog, name).unwrap().primary_key[0].clone(),
+        text_cell(id),
+    );
+    row.insert("payload_json".into(), text_cell(raw));
+    for column in [
+        "active_provider_thread_id",
+        "archived_at",
+        "deleted_at",
+        "run_id",
+        "node_id",
+        "provider_thread_id",
+        "provider_turn_id",
+        "parent_item_id",
+        "lease_owner",
+        "lease_expires_at",
+        "completed_at",
+        "last_error",
+    ] {
+        if row.contains_key(column) {
+            row.insert(column.into(), nullable_cell(None));
+        }
+    }
+    for column in ["ordinal", "attempt_count", "inline_work_output"] {
+        if row.contains_key(column) {
+            row.insert(column.into(), int_cell(0));
+        }
+    }
+    if row.contains_key("status") {
+        row.insert("status".into(), text_cell("completed"));
+    }
+    row
+}
+#[tokio::test]
+async fn batch_096_fault_child() {
+    let Some(path) = std::env::var_os("T3_BATCH96_PATH") else {
+        return;
+    };
+    let store = Store::open_exclusive(std::path::Path::new(&path))
+        .await
+        .unwrap();
+    store.bootstrap_application().await.unwrap();
+    panic!("expected controlled batch fault");
+}
+#[tokio::test]
+async fn batch_096_coalesces_all_supported_histories_and_preserves_sql_equivalence_recovery() {
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/batch-095-096.json")).unwrap();
+    for (slot, previous) in [
+        previous_definition().unwrap(),
+        definition_88().unwrap(),
+        definition_89().unwrap(),
+        definition_91().unwrap(),
+        definition_92().unwrap(),
+        definition_93().unwrap(),
+        definition_94().unwrap(),
+        definition_95().unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let version = previous.migrations.len();
+        let fixture = TestFixture::start().await;
+        let store = fixture.initialize().await;
+        let archive = fixture.path().with_extension("old.ndjson");
+        write_empty_archive(&archive, previous);
+        let archive_bytes = std::fs::read(&archive).unwrap();
+        let imported = store
+            .import_sqlite_application(&archive, crate::sqlite_import::ImportLimits::default())
+            .await
+            .unwrap();
+        let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let receipt_key = store_key("application/import/active");
+        let receipt = store.db.read(&receipt_key).await.unwrap().unwrap();
+        let outbox = "orchestration_v2_effect_outbox";
+        let job = |id: &str, thread: &str, command: &str, status: &str| {
+            let mut row = batch_096_row(
+                &source,
+                outbox,
+                id,
+                r#"{"type":"thread-title.generate","kind":{"type":"regenerate"}}"#,
+            );
+            for (k, v) in [
+                ("thread_id", thread),
+                ("command_id", command),
+                ("status", status),
+                ("effect_type", "thread-title.generate"),
+                ("created_at", NOW),
+                ("updated_at", NOW),
+                ("available_at", NOW),
+            ] {
+                row.insert(k.into(), text_cell(v));
+            }
+            row
+        };
+        let mut tx = store.db.begin().await.unwrap();
+        for case in vectors["threads"].as_array().unwrap() {
+            let row = batch_096_row(
+                &source,
+                THREADS,
+                case["id"].as_str().unwrap(),
+                case["raw"].as_str().unwrap(),
+            );
+            write_row(&mut tx, &source, THREADS, row).await.unwrap();
+        }
+        for i in 0..40 {
+            let mut row = batch_096_row(
+                &source,
+                ITEMS,
+                &format!("filler-{i}"),
+                r#"{"toolName":"send_to_user"}"#,
+            );
+            row.insert("thread_id".into(), text_cell("pending"));
+            row.insert("type".into(), text_cell("dynamic_tool"));
+            row.insert("ordinal".into(), int_cell(i));
+            if version == 95 {
+                row.insert("inline_work_output".into(), int_cell(i64::from(i != 0)));
+            }
+            write_row(&mut tx, &source, ITEMS, row).await.unwrap();
+        }
+        for (i, case) in vectors["jobs"].as_array().unwrap().iter().enumerate() {
+            write_row(
+                &mut tx,
+                &source,
+                outbox,
+                job(
+                    &format!("job-{i}"),
+                    case["thread"].as_str().unwrap(),
+                    case["command"].as_str().unwrap(),
+                    case["status"].as_str().unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        // Preserve trust boundaries: pre-Connect data never creates approved devices;
+        // already-present Connect flags and session thumbprints are not reset.
+        let mut link: Map<String, Value> = table(&source, "auth_pairing_links")
+            .unwrap()
+            .columns
+            .iter()
+            .map(|c| (c.clone(), nullable_cell(None)))
+            .collect();
+        for (k, v) in [
+            ("id", "link"),
+            ("credential", "fixture-secret"),
+            ("proof_key_thumbprint", "legacy-thumb"),
+            ("subject", "fixture"),
+            ("scopes", "[]"),
+            ("created_at", NOW),
+            ("expires_at", NOW),
+        ] {
+            link.insert(k.into(), text_cell(v));
+        }
+        if version >= 91 {
+            link.insert("requires_connect_approval".into(), int_cell(1));
+            link.insert("connect_denied".into(), int_cell(1));
+            link.insert("requested_client_json".into(), text_cell("{}"));
+        }
+        write_row(&mut tx, &source, "auth_pairing_links", link)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        store.shutdown().await.unwrap();
+        let boundary = [
+            "after-copy",
+            "after-jobs",
+            "after-transform",
+            "before-publish",
+        ][slot % 4];
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application_bootstrap::upgrade::tests::batch_096_fault_child",
+                "--nocapture",
+            ])
+            .env("T3_BATCH96_PATH", fixture.path())
+            .env("T3_BATCH96_FAULT", boundary)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(75),
+            "v{version} {boundary}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let store = Store::open_exclusive(fixture.path()).await.unwrap();
+        assert_eq!(store.application_migrations().await.unwrap().len(), version);
+        assert_eq!(store.db.read(&receipt_key).await.unwrap().unwrap(), receipt);
+        // The older owner finishes one job and starts another after interruption.
+        let mut tx = store.db.begin().await.unwrap();
+        let mut done = read_row(&mut tx, &source, outbox, &[text_cell("job-0")])
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        done.insert("status".into(), text_cell("succeeded"));
+        write_row(&mut tx, &source, outbox, done).await.unwrap();
+        write_row(
+            &mut tx,
+            &source,
+            outbox,
+            job("late", "stale", "old", "pending"),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let original = generation_bytes(&store, &source).await;
+        assert_eq!(
+            store
+                .bootstrap_application()
+                .await
+                .unwrap()
+                .migrations
+                .len(),
+            96
+        );
+        assert_eq!(generation_bytes(&store, &source).await, original);
+        assert_eq!(std::fs::read(&archive).unwrap(), archive_bytes);
+        assert_eq!(store.db.read(&receipt_key).await.unwrap().unwrap(), receipt);
+        assert_eq!(
+            store.application_import().await.unwrap().unwrap().summary,
+            imported.summary
+        );
+        let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let mut tx = store.db.begin_read_only().await.unwrap();
+        for case in vectors["threads"].as_array().unwrap() {
+            let id = case["id"].as_str().unwrap();
+            let row = read_row(&mut tx, &active, THREADS, &[text_cell(id)])
+                .await
+                .unwrap()
+                .unwrap()
+                .row;
+            let expected = if id == "pending" {
+                r#"{"n":1.2300,"titleRegeneration":null}"#
+            } else if id == "stale" {
+                case["raw"].as_str().unwrap()
+            } else {
+                case["expected"].as_str().unwrap()
+            };
+            assert_eq!(
+                text(&row, "payload_json").unwrap(),
+                expected,
+                "v{version} thread {id}"
+            );
+        }
+        let link = read_row(&mut tx, &active, "auth_pairing_links", &[text_cell("link")])
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        assert_eq!(
+            integer(&link, "connect_denied").unwrap(),
+            i64::from(version >= 91)
+        );
+        assert_eq!(
+            integer(&link, "requires_connect_approval").unwrap(),
+            i64::from(version >= 91)
+        );
+        assert_eq!(text(&link, "proof_key_thumbprint").unwrap(), "legacy-thumb");
+        assert!(
+            read_row(
+                &mut tx,
+                &active,
+                "auth_connect_devices",
+                &[text_cell("legacy-thumb")]
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        for i in 0..40 {
+            let row = read_row(
+                &mut tx,
+                &active,
+                ITEMS,
+                &[text_cell(&format!("filler-{i}"))],
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+            assert_eq!(
+                integer(&row, "inline_work_output").unwrap(),
+                i64::from(version != 95 || i != 0)
+            );
+        }
+        let stats_key = store_key(&format!(
+            "application/generation/{}/metadata/batch96-progress",
+            active.generation
+        ));
+        let stats: Value =
+            serde_json::from_slice(&tx.get(&stats_key).await.unwrap().unwrap()).unwrap();
+        assert_eq!(stats["generation_copies"], 1);
+        assert_eq!(stats["canonical_passes"], 1);
+        assert_eq!(stats["copied_keys"], original.len());
+        assert_eq!(
+            stats["outbox_rows"],
+            vectors["jobs"].as_array().unwrap().len() + 1
+        );
+        let p = store_key("application/generation/");
+        let keys = tx.scan(&p, &end(&p), 4096).await.unwrap();
+        assert!(keys.len() < 4096);
+        let generations = keys
+            .iter()
+            .map(|(key, _)| {
+                String::from_utf8(
+                    key[p.len()..]
+                        .split(|c| *c == b'/')
+                        .next()
+                        .unwrap()
+                        .to_vec(),
+                )
+                .unwrap()
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            generations,
+            std::collections::BTreeSet::from([
+                source.generation.clone(),
+                active.generation.clone()
+            ])
+        );
+        tx.rollback().await.unwrap();
+        let key = batch_lineage_key(&active);
+        let good = store.db.read(&key).await.unwrap().unwrap();
+        let mut tx = store.db.begin().await.unwrap();
+        tx.delete(key.clone()).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(store.application_import().await.is_err());
+        let mut tx = store.db.begin().await.unwrap();
+        tx.put(key, good).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            store.application_import().await.unwrap().unwrap().summary,
+            imported.summary
+        );
+        // A new post96 marker is application data; completed migration96 must
+        // never run again on a later ordinary startup.
+        let mut tx = store.db.begin().await.unwrap();
+        let mut fresh = read_row(&mut tx, &active, THREADS, &[text_cell("stale")])
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        fresh.insert(
+            "payload_json".into(),
+            text_cell(r#"{"titleRegeneration":{"requestId":"created-after-96"}}"#),
+        );
+        write_row(&mut tx, &active, THREADS, fresh).await.unwrap();
+        tx.commit().await.unwrap();
+        store.shutdown().await.unwrap();
+        let store = Store::open_exclusive(fixture.path()).await.unwrap();
+        assert_eq!(
+            store
+                .bootstrap_application()
+                .await
+                .unwrap()
+                .migrations
+                .len(),
+            96
+        );
+        assert_eq!(
+            store.application_import().await.unwrap().unwrap().summary,
+            imported.summary
+        );
+        let mut tx = store.db.begin_read_only().await.unwrap();
+        let fresh = read_row(&mut tx, &active, THREADS, &[text_cell("stale")])
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        assert_eq!(
+            text(&fresh, "payload_json").unwrap(),
+            r#"{"titleRegeneration":{"requestId":"created-after-96"}}"#
+        );
+        tx.rollback().await.unwrap();
+        store.shutdown().await.unwrap();
+        println!(
+            "batch96 source{version}: one copy, one fused canonical pass, {boundary} exit75, post-fault job edits, exact SQL repairs, original receipt/archive/auth preserved"
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_096_real_request_id_and_foreign_history_refuse_without_publication() {
+    for foreign in [false, true] {
+        let fixture = TestFixture::start().await;
+        let store = fixture.initialize().await;
+        let archive = fixture.path().with_extension("foreign.ndjson");
+        let mut previous = definition_94().unwrap();
+        if foreign {
+            previous.migrations[93].name = "foreign".into();
+        }
+        write_empty_archive(&archive, previous);
+        store
+            .import_sqlite_application(&archive, crate::sqlite_import::ImportLimits::default())
+            .await
+            .unwrap();
+        let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let mut tx = store.db.begin().await.unwrap();
+        write_row(
+            &mut tx,
+            &source,
+            THREADS,
+            batch_096_row(
+                &source,
+                THREADS,
+                "unsupported",
+                r#"{"titleRegeneration":{"requestId":1.25}}"#,
+            ),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let original = generation_bytes(&store, &source).await;
+        store.shutdown().await.unwrap();
+        let store = Store::open_exclusive(fixture.path()).await.unwrap();
+        assert!(store.bootstrap_application().await.is_err());
+        assert_eq!(store.application_migrations().await.unwrap().len(), 94);
+        assert_eq!(generation_bytes(&store, &source).await, original);
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the explicitly supplied signed prior native executable"]
+async fn batch_096_signed_prior_comparison_materializes_one_generation_instead_of_three() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let prior = std::env::var_os("T3_BATCH96_PRIOR_EXE")
+        .expect("signed prior executable must be supplied explicitly");
+    let (old_fixture, old, old_source) = fixture_80().await;
+    let old_original = generation_bytes(&old, &old_source).await;
+    old.shutdown().await.unwrap();
+    let (new_fixture, new, new_source) = fixture_80().await;
+    let new_original = generation_bytes(&new, &new_source).await;
+    assert_eq!(old_original, new_original);
+    new.shutdown().await.unwrap();
+    let mut child = Command::new(prior)
+        .args(["exclusive-local", old_fixture.path().to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"operation\":\"application_bootstrap\"}\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["migrations"].as_array().unwrap().len(), 94);
+    let old = Store::open_read_only(old_fixture.path()).await.unwrap();
+    let new = Store::open_exclusive(new_fixture.path()).await.unwrap();
+    assert_eq!(
+        new.bootstrap_application().await.unwrap().migrations.len(),
+        96
+    );
+    let mut counts = Vec::new();
+    let mut equivalent = Vec::new();
+    for store in [&old, &new] {
+        let mut tx = store.db.begin_read_only().await.unwrap();
+        let p = store_key("application/generation/");
+        let keys = tx.scan(&p, &end(&p), 4096).await.unwrap();
+        assert!(keys.len() < 4096);
+        let generations = keys
+            .iter()
+            .map(|(key, _)| {
+                key[p.len()..]
+                    .split(|c| *c == b'/')
+                    .next()
+                    .unwrap()
+                    .to_vec()
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        counts.push(generations.len());
+        let active = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
+        let project = read_row(&mut tx, &active, PROJECTS, &[text_cell("project")])
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        let message = read_row(&mut tx, &active, MESSAGES, &[text_cell("message")])
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        equivalent.push((project, message));
+        tx.rollback().await.unwrap();
+    }
+    assert_eq!(counts, [4, 2]);
+    assert_eq!(equivalent[0], equivalent[1]);
+    assert_eq!(generation_bytes(&old, &old_source).await, old_original);
+    assert_eq!(generation_bytes(&new, &new_source).await, new_original);
+    old.shutdown().await.unwrap();
+    new.shutdown().await.unwrap();
+    println!(
+        "signed prior f0de23f5: 3 materialized upgrade generations; batch96: 1; identical source80 rows and shared project/message outputs; both originals unchanged"
+    );
 }

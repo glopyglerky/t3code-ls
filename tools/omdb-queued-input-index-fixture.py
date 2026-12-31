@@ -40,10 +40,10 @@ plan = connection.execute("EXPLAIN QUERY PLAN SELECT run_id FROM orchestration_v
 assert any("queued_input_idx" in row[3] for row in plan), plan
 old_bytes = subprocess.check_output(["git", "show", "8cf57aa069f3d689b4cc431f60fb5245d9e3d3f2:apps/server/src/persistence/omdb-schema.json"], cwd=root)
 assert (persistence / "omdb-schema-91.json").read_bytes() == old_bytes
-old, current = json.loads(old_bytes), json.loads((persistence / "omdb-schema.json").read_text())
+old, current = json.loads(old_bytes), json.loads((persistence / "omdb-schema-94.json").read_text())
 assert old["schema"] == current["schema"]
 assert current["migrations"][:91] == old["migrations"]
 assert current["migrations"][91] == {"id": "92", "name": "QueuedTurnInputIndexJsonValid"}
-for name, expected in current["sources"].items():
+for name, expected in json.loads((persistence / "omdb-schema.json").read_text())["sources"].items():
     assert hashlib.sha256((root / name).read_bytes()).hexdigest() == expected, name
 print(json.dumps({"sqlite": sqlite3.sqlite_version, "cases": len(cases), "matches": sorted(actual), "migration_sha256": sha, "prior_schema_byte_exact": True, "physical_table_shape_unchanged": True, "source_hashes_verified": len(current["sources"]), "query_plan": plan}))
