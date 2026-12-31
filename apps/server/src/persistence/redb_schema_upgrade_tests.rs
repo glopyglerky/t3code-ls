@@ -183,7 +183,7 @@ async fn populated_80_upgrade_is_exclusive_atomic_and_preserves_original_rows() 
             .unwrap()
             .migrations
             .len(),
-        89
+        91
     );
     let mut tx = store.db.begin_read_only().await.unwrap();
     let target = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
@@ -229,7 +229,7 @@ async fn populated_80_upgrade_is_exclusive_atomic_and_preserves_original_rows() 
     assert!(!store.bootstrap_application().await.unwrap().initialized);
     store.shutdown().await.unwrap();
     let reopened = fixture.connect().await;
-    assert_eq!(reopened.application_migrations().await.unwrap().len(), 89);
+    assert_eq!(reopened.application_migrations().await.unwrap().len(), 91);
     assert!(!reopened.bootstrap_application().await.unwrap().initialized);
     reopened.shutdown().await.unwrap();
 }
@@ -486,7 +486,7 @@ async fn imported_upgrade_retains_receipt_and_requires_exact_durable_lineage_on_
     tx.put(key, original).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(store.application_import().await.unwrap().unwrap(), receipt);
-    assert_eq!(store.application_migrations().await.unwrap().len(), 89);
+    assert_eq!(store.application_migrations().await.unwrap().len(), 91);
     store.shutdown().await.unwrap();
 }
 
@@ -1113,7 +1113,7 @@ async fn index_only_88_upgrade_rebuilds_after_interruption_preserves_counts_and_
             .unwrap()
             .migrations
             .len(),
-        89
+        91
     );
     assert_eq!(generation_bytes(&store, &source).await, before);
     let active = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
@@ -1250,7 +1250,7 @@ async fn direct_88_import_and_80_88_89_chain_retain_the_original_receipt_and_exa
         let receipt = store.application_import().await.unwrap().unwrap();
         assert_eq!(receipt.generation, imported.generation);
         assert_eq!(receipt.summary, imported.summary);
-        let key = lineage_89_key(&active);
+        let key = lineage_91_key(&active);
         let good = store.db.read(&key).await.unwrap().unwrap();
         let mut wrong: Value = serde_json::from_slice(&good).unwrap();
         wrong["source"]["generation"] = json!("unrelated");
@@ -3710,4 +3710,101 @@ fn forward_owner_protocol_cases(home: &std::path::Path) {
     println!(
         "T05 forward owner: immutable helper and selected-entry binding, wrong-entry refusal, continuing selection/entry/helper checks, EOF release and reacquisition; no entry launch or serving"
     );
+}
+
+#[tokio::test]
+async fn connect_upgrade_preserves_legacy_auth_rows_and_import_receipt_across_reopen() {
+    let fixture = TestFixture::start().await;
+    let store = fixture.initialize().await;
+    let archive = fixture.path().with_extension("v89.ndjson");
+    write_empty_archive(&archive, definition_89().unwrap());
+    let imported = store
+        .import_sqlite_application(&archive, crate::sqlite_import::ImportLimits::default())
+        .await
+        .unwrap();
+    let source = decode_catalog(&store.db.read(&schema_key()).await.unwrap().unwrap()).unwrap();
+    let mut tx = store.db.begin().await.unwrap();
+    for i in 0..(PAGE + 3) {
+        for (name, pk) in [
+            ("auth_pairing_links", "id"),
+            ("auth_sessions", "session_id"),
+        ] {
+            let mut row: Map<String, Value> = table(&source, name)
+                .unwrap()
+                .columns
+                .iter()
+                .map(|s| (s.clone(), nullable_cell(None)))
+                .collect();
+            row.insert(pk.into(), text_cell(&i.to_string()));
+            row.insert("subject".into(), text_cell("fixture"));
+            row.insert("scopes".into(), text_cell("[]"));
+            row.insert("expires_at".into(), text_cell(NOW));
+            if name == "auth_pairing_links" {
+                row.insert("proof_key_thumbprint".into(), text_cell("existing"));
+                row.insert("credential".into(), text_cell(&format!("fixture-{i}")));
+            }
+            write_row(&mut tx, &source, name, row).await.unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+    let original = generation_bytes(&store, &source).await;
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    let projected = target_89(&source, &definition().unwrap());
+    store
+        .upgrade_stage(&source, &projected, Stage::Clear)
+        .await
+        .unwrap();
+    store
+        .upgrade_stage(&source, &projected, Stage::Copy)
+        .await
+        .unwrap();
+    store
+        .upgrade_stage(&source, &projected, Stage::Links)
+        .await
+        .unwrap();
+    // Stop between the two auth tables. No partial generation is visible.
+    assert_eq!(store.application_migrations().await.unwrap().len(), 89);
+    store.shutdown().await.unwrap();
+    let store = Store::open_exclusive(fixture.path()).await.unwrap();
+    assert_eq!(
+        store
+            .bootstrap_application()
+            .await
+            .unwrap()
+            .migrations
+            .len(),
+        91
+    );
+    assert_eq!(generation_bytes(&store, &source).await, original);
+    assert_eq!(
+        store.application_import().await.unwrap().unwrap().summary,
+        imported.summary
+    );
+    store.shutdown().await.unwrap();
+    let store = Store::open_read_only(fixture.path()).await.unwrap();
+    let mut tx = store.db.begin_read_only().await.unwrap();
+    let active = decode_catalog(&tx.get(&schema_key()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(active, projected);
+    assert!(table(&active, "auth_connect_devices").is_ok());
+    for i in 0..(PAGE + 3) {
+        let pk = [text_cell(&i.to_string())];
+        let link = read_row(&mut tx, &active, "auth_pairing_links", &pk)
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        assert_eq!(text(&link, "proof_key_thumbprint").unwrap(), "existing");
+        assert_eq!(integer(&link, "requires_connect_approval").unwrap(), 0);
+        assert_eq!(integer(&link, "connect_denied").unwrap(), 0);
+        assert_eq!(nullable(&link, "requested_client_json").unwrap(), None);
+        let session = read_row(&mut tx, &active, "auth_sessions", &pk)
+            .await
+            .unwrap()
+            .unwrap()
+            .row;
+        assert_eq!(nullable(&session, "proof_key_thumbprint").unwrap(), None);
+    }
+    tx.rollback().await.unwrap();
+    store.shutdown().await.unwrap();
 }

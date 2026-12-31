@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Omdb from "../apps/server/src/persistence/Omdb.ts";
 import * as NativeOwnership from "../apps/server/src/persistence/NativeServerOwnershipLock.ts";
 import schema88 from "../apps/server/src/persistence/omdb-schema-88.json" with { type: "json" };
+import schema89 from "../apps/server/src/persistence/omdb-schema-89.json" with { type: "json" };
 import currentSchema from "../apps/server/src/persistence/omdb-schema.json" with { type: "json" };
 import { snapshotForNativeImport } from "../apps/server/src/persistence/migrateSqliteToOmdb.ts";
 import {
@@ -48,6 +49,15 @@ const hasCauseMessage = (error, expected) => {
   }
   return false;
 };
+
+const removeConnectColumns = (sql) =>
+  Effect.gen(function* () {
+    yield* sql`DROP TABLE auth_connect_devices`;
+    yield* sql`ALTER TABLE auth_pairing_links DROP COLUMN connect_denied`;
+    yield* sql`ALTER TABLE auth_pairing_links DROP COLUMN requested_client_json`;
+    yield* sql`ALTER TABLE auth_pairing_links DROP COLUMN requires_connect_approval`;
+    yield* sql`ALTER TABLE auth_sessions DROP COLUMN proof_key_thumbprint`;
+  });
 
 async function verifyUnactivatedUpgrade(
   executable,
@@ -210,6 +220,7 @@ export async function verifyNativeSchemaUpgrade(executable) {
         yield* sql`DROP TABLE orchestration_v2_projection_turn_item_counts`;
         yield* sql`ALTER TABLE orchestration_v2_projection_messages DROP COLUMN search_text`;
         yield* sql`ALTER TABLE projection_projects DROP COLUMN has_custom_title`;
+        yield* removeConnectColumns(sql);
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id > 80`;
         yield* sql`INSERT INTO projection_projects (project_id,title,workspace_root,scripts_json,created_at,updated_at)
         VALUES ('upgrade:project','Chosen title','/fixture','[]','2026-11-13T00:00:00.000Z','2026-11-13T00:00:00.000Z')`;
@@ -338,12 +349,12 @@ export async function verifyNativeSchemaUpgrade(executable) {
   }
 }
 
-/** Migration 89 changes indexes only, including homes already using native schema 88. */
+/** Upgrade native schema 88 through the shell indexes and both Connect migrations. */
 export async function verifyNativeSchema88Upgrade(executable) {
   NodeAssert.equal(schema88.migrations.at(-1).id, "88");
-  NodeAssert.equal(currentSchema.migrations.at(-1).id, "89");
-  NodeAssert.deepEqual(schema88.schema, currentSchema.schema);
-  NodeAssert.deepEqual(currentSchema.migrations.slice(0, -1), schema88.migrations);
+  NodeAssert.equal(currentSchema.migrations.at(-1).id, "91");
+  NodeAssert.deepEqual(schema88.schema, schema89.schema);
+  NodeAssert.deepEqual(currentSchema.migrations.slice(0, 88), schema88.migrations);
   const fixture = await createFixture();
   try {
     const source = NodePath.join(fixture.root, "statev2.sqlite");
@@ -361,6 +372,7 @@ export async function verifyNativeSchema88Upgrade(executable) {
       Effect.gen(function* () {
         for (const index of shellReadIndexes) yield* sql.unsafe(`DROP INDEX "${index}"`);
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id > 88`;
+        yield* removeConnectColumns(sql);
         for (const [id, title, custom] of [
           ["upgrade:project", "Chosen title", 1],
           ["upgrade:automatic", "Automatic title", 0],
@@ -529,7 +541,7 @@ export async function verifyNativeSchema88Upgrade(executable) {
         NodeAssert.deepEqual(
           yield* readRows(client),
           expectedRows,
-          "index-only upgrade preserves every application row",
+          "schema upgrade preserves the selected projection rows",
         );
         const count = yield* client.get("orchestration_v2_projection_turn_item_counts", [
           ...textKey(rootThread),
@@ -595,7 +607,7 @@ export async function verifyNativeSchema88Upgrade(executable) {
       version: 88,
       verify: verify(sourceRows, false),
     });
-    return "Schema-88 native homes upgrade through Omdb.make to exact migration 89, preserve custom-title flags, search text, run counts and native-only edits across restart, rebuild worktree/family reads, retain source/import proof, retry interrupted activation and reject changed SQLite sources without writes";
+    return "Schema-88 native homes upgrade to migration 91 through Omdb.make, preserve custom-title flags, search text, run counts and native-only edits across restart, rebuild worktree/family reads, retain source/import proof, retry interrupted activation and reject changed SQLite sources without writes";
   } finally {
     await fixture.close();
   }

@@ -11,14 +11,15 @@ use crate::application::{
     schema_key, table,
 };
 use crate::application_rows::{
-    managed_marker, nullable, nullable_cell, read_row, text, text_cell, validate_table, write_row,
+    int_cell, integer, managed_marker, nullable, nullable_cell, read_row, text, text_cell,
+    validate_table, write_row,
 };
 use crate::backend::Transaction;
 use crate::{Error, Result, Store, request_digest, store_key};
 
 const SESSIONS: &str = "auth_sessions";
 const LINKS: &str = "auth_pairing_links";
-const SESSION_COLUMNS: [&str; 16] = [
+const SESSION_COLUMNS: [&str; 17] = [
     "session_id",
     "subject",
     "scopes",
@@ -35,8 +36,9 @@ const SESSION_COLUMNS: [&str; 16] = [
     "revoked_at",
     "client_surface",
     "client_app_version",
+    "proof_key_thumbprint",
 ];
-const LINK_COLUMNS: [&str; 11] = [
+const LINK_COLUMNS: [&str; 14] = [
     "id",
     "credential",
     "method",
@@ -48,6 +50,9 @@ const LINK_COLUMNS: [&str; 11] = [
     "expires_at",
     "consumed_at",
     "revoked_at",
+    "requires_connect_approval",
+    "requested_client_json",
+    "connect_denied",
 ];
 const MARKER: &str = "auth-v1";
 const PAGE: usize = 128;
@@ -465,7 +470,15 @@ fn output(row: &Map<String, Value>, columns: &[(&str, &str)]) -> Result<Value> {
             .collect::<Result<Map<_, _>>>()?,
     ))
 }
+// The legacy bearer and pairing APIs cannot satisfy Connect proofs or
+// device approval. Keep those rows durable and out of these responses.
+fn legacy_link(row: &Map<String, Value>) -> Result<bool> {
+    Ok(integer(row, "requires_connect_approval")? == 0 && integer(row, "connect_denied")? == 0)
+}
 fn session_output(row: &Map<String, Value>) -> Result<Value> {
+    if nullable(row, "proof_key_thumbprint")?.is_some() {
+        return Ok(Value::Null);
+    }
     output(
         row,
         &[
@@ -487,6 +500,9 @@ fn session_output(row: &Map<String, Value>) -> Result<Value> {
     )
 }
 fn link_output(row: &Map<String, Value>) -> Result<Value> {
+    if !legacy_link(row)? {
+        return Ok(Value::Null);
+    }
     output(
         row,
         &[
@@ -544,6 +560,7 @@ fn session_row(session: CreateSession) -> Result<Map<String, Value>> {
         ("revoked_at".into(), nullable_cell(None)),
         ("client_surface".into(), nullable_cell(None)),
         ("client_app_version".into(), nullable_cell(None)),
+        ("proof_key_thumbprint".into(), nullable_cell(None)),
     ]))
 }
 fn link_row(link: CreateLink) -> Result<Map<String, Value>> {
@@ -564,6 +581,9 @@ fn link_row(link: CreateLink) -> Result<Map<String, Value>> {
         ("created_at".into(), text_cell(&link.created_at)),
         ("expires_at".into(), text_cell(&link.expires_at)),
         ("consumed_at".into(), nullable_cell(None)),
+        ("requires_connect_approval".into(), int_cell(0)),
+        ("requested_client_json".into(), nullable_cell(None)),
+        ("connect_denied".into(), int_cell(0)),
         ("revoked_at".into(), nullable_cell(None)),
     ]))
 }
@@ -841,6 +861,7 @@ async fn execute(session: &mut Session, request: AuthOperation) -> Result<Value>
             rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
             rows.into_iter()
                 .map(|(_, _, row)| session_output(&row))
+                .filter(|row| !matches!(row, Ok(Value::Null)))
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array)
         }
@@ -919,7 +940,8 @@ async fn execute(session: &mut Session, request: AuthOperation) -> Result<Value>
                 .get(..13)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mcp-approval:"));
             let proof = nullable(&row, "proof_key_thumbprint")?;
-            if !is_active(LINKS, &row)?
+            if !legacy_link(&row)?
+                || !is_active(LINKS, &row)?
                 || text(&row, "expires_at")? <= now
                 || (is_approval && mcp_approval_subject.as_deref() != Some(subject.as_str()))
                 || (proof.is_some() && proof != proof_key_thumbprint)
@@ -956,6 +978,7 @@ async fn execute(session: &mut Session, request: AuthOperation) -> Result<Value>
             rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
             rows.into_iter()
                 .map(|(_, _, row)| link_output(&row))
+                .filter(|row| !matches!(row, Ok(Value::Null)))
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array)
         }
@@ -963,6 +986,10 @@ async fn execute(session: &mut Session, request: AuthOperation) -> Result<Value>
             if let Some(row) = get_row(session, LINKS, &id).await? {
                 if is_active(LINKS, &row)? {
                     let mut updated = row.clone();
+                    updated.insert(
+                        "connect_denied".into(),
+                        int_cell(integer(&row, "requires_connect_approval")?),
+                    );
                     updated.insert("revoked_at".into(), text_cell(&revoked_at));
                     replace_row(session, LINKS, &row, updated).await?;
                     return Ok(Value::Bool(true));

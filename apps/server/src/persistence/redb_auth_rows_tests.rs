@@ -389,3 +389,19 @@ async fn imported_rows_are_prepared_and_read_route_cannot_execute_mutations() {
     );
     app.rollback("verify").await.unwrap();
 }
+
+#[test]
+fn legacy_apis_do_not_return_connect_for_ordinary_bearer_or_pairing_use() {
+    let mut link = link_row(link("pending")).unwrap();
+    assert!(legacy_link(&link).unwrap());
+    for (requires, denied) in [(1, 0), (0, 1), (1, 1)] {
+        link.insert("requires_connect_approval".into(), int_cell(requires));
+        link.insert("connect_denied".into(), int_cell(denied));
+        assert!(!legacy_link(&link).unwrap());
+        assert!(link_output(&link).unwrap().is_null());
+    }
+    let mut bound = session_row(session("bound", "2030-01-01T00:00:00.000Z")).unwrap();
+    assert!(!session_output(&bound).unwrap().is_null());
+    bound.insert("proof_key_thumbprint".into(), text_cell("bound-device"));
+    assert!(session_output(&bound).unwrap().is_null());
+}

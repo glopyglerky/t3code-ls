@@ -183,6 +183,8 @@ export const make = Effect.gen(function* () {
         UPDATE auth_pairing_links
         SET consumed_at = ${consumedAt}
         WHERE credential = ${credential}
+          AND requires_connect_approval = 0
+          AND connect_denied = 0
           AND revoked_at IS NULL
           AND consumed_at IS NULL
           AND expires_at > ${now}
@@ -242,6 +244,8 @@ export const make = Effect.gen(function* () {
           revoked_at AS "revokedAt"
         FROM auth_pairing_links
         WHERE revoked_at IS NULL
+          AND requires_connect_approval = 0
+          AND connect_denied = 0
           AND consumed_at IS NULL
           AND expires_at > ${now}
         ORDER BY created_at DESC, id DESC
@@ -254,7 +258,8 @@ export const make = Effect.gen(function* () {
     execute: ({ id, revokedAt }) =>
       sql`
         UPDATE auth_pairing_links
-        SET revoked_at = ${revokedAt}
+        SET revoked_at = ${revokedAt},
+            connect_denied = requires_connect_approval
         WHERE id = ${id}
           AND revoked_at IS NULL
           AND consumed_at IS NULL
@@ -281,6 +286,8 @@ export const make = Effect.gen(function* () {
           revoked_at AS "revokedAt"
         FROM auth_pairing_links
         WHERE credential = ${credential}
+          AND requires_connect_approval = 0
+          AND connect_denied = 0
       `,
   });
 

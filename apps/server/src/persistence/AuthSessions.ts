@@ -260,7 +260,7 @@ export const make = Effect.gen(function* () {
           last_connected_at AS "lastConnectedAt",
           revoked_at AS "revokedAt"
         FROM auth_sessions
-        WHERE session_id = ${sessionId}
+        WHERE session_id = ${sessionId} AND proof_key_thumbprint IS NULL
       `,
   });
 
@@ -304,7 +304,7 @@ export const make = Effect.gen(function* () {
           last_connected_at AS "lastConnectedAt",
           revoked_at AS "revokedAt"
         FROM auth_sessions
-        WHERE revoked_at IS NULL
+        WHERE revoked_at IS NULL AND proof_key_thumbprint IS NULL
           AND (expires_at > ${now} OR ${sql.in("session_id", connectedSessionIds)})
         ORDER BY issued_at DESC, session_id DESC
       `,
