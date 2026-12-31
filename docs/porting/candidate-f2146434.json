@@ -154,6 +154,38 @@
       "status": "candidate-source",
       "upstreamPath": "packages/shared/src/mediaPreview.ts",
       "upstreamBlob": "32809c36a287ca0ee3bed2d518c6f67a798a615c"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention.rs",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "e9c27c6fdd1b5538165521339980f65ad16ee26b",
+      "status": "candidate-adaptation",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "apps/server/src/persistence/redb_tool_retention_tests.rs",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "e8395a2f664306a278c3d4b0dba378c1cc0feede",
+      "status": "candidate-test",
+      "upstreamPath": "apps/server/src/orchestration-v2/StepRetention.ts",
+      "upstreamBlob": "7ab75fd820815d670a12970a3993dbbf25367005"
+    },
+    {
+      "path": "crates/storage/src/backend.rs",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "fe3d58ac6304b481bc71c82fb401bd475ae0059e",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
+    },
+    {
+      "path": "docs/operations/omdb-storage-qualification.md",
+      "commit": "54502a31ae692ab95142d00276c1360829a86fa7",
+      "blob": "31a823822b2b311192ef50c41acd002ff534aafb",
+      "status": "candidate-adaptation",
+      "upstreamPath": null,
+      "upstreamBlob": null
     }
   ]
 }
