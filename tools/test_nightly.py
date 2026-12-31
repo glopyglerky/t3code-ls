@@ -75,6 +75,19 @@ class ReleaseConnection(unittest.TestCase):
             nightly.graphql_releases(lambda *_: first, max_pages=1)
         self.assertEqual(nightly.graphql_releases(lambda *_: self.page([], 0)), [])
 
+    def test_terminal_page_and_error_shapes_are_validated(self):
+        first = self.page([self.node(1)], 2, True, "next")
+        for last in [self.page([self.node(2)], 2),
+                     self.page([self.node(2)], 2, False, "next")]:
+            with self.subTest(last=last), self.assertRaises(nightly.TrackingError):
+                pages = iter([first, last])
+                nightly.graphql_releases(lambda *_: next(pages))
+        for malformed in [None, {}, "", 0]:
+            result = self.page([], 0)
+            result["errors"] = malformed
+            with self.subTest(errors=malformed), self.assertRaises(nightly.TrackingError):
+                nightly.graphql_releases(lambda *_: result)
+
     def test_cli_host_is_pinned_and_failure_output_is_redacted(self):
         with patch.object(nightly.subprocess, "run") as run:
             run.return_value.stdout = b'{"data":{}}'

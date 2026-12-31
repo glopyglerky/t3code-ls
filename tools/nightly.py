@@ -208,7 +208,8 @@ def graphql_releases(query: Callable, max_pages: int = 1000) -> list:
     after, total = None, None
     for _ in range(max_pages):
         result = query(RELEASE_QUERY, {"after": after})
-        if not isinstance(result, dict) or result.get("errors"):
+        if (not isinstance(result, dict)
+                or ("errors" in result and result["errors"] != [])):
             raise TrackingError("GitHub release query failed; no partial inventory was accepted.")
         try:
             repository = result["data"]["repository"]
@@ -227,6 +228,10 @@ def graphql_releases(query: Callable, max_pages: int = 1000) -> list:
             if type(more) is not bool or (cursor is not None and
                     (not isinstance(cursor, str) or not cursor or len(cursor) > 1024)):
                 raise ValueError("invalid page information")
+            if nodes and cursor is None:
+                raise ValueError("nonempty page has no cursor")
+            if cursor is not None and cursor in cursors:
+                raise TrackingError("Release pagination did not advance; latest nightly is unknown.")
             for node in nodes:
                 identifier = node["databaseId"]
                 if type(identifier) is not int or identifier < 1 or identifier in identifiers:
